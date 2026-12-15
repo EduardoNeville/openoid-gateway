@@ -33,21 +33,6 @@ jobs:
             rust:1-slim sh -c \
             'rustup component add rustfmt clippy && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked'
 
-  image:
-    name: Build images and validate compose
-    runs-on: [self-hosted, linux, x64, phalanx]
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      # Only build: no live smoke calls, because the servers proxy real upstreams.
-      - name: Build the servers image
-        run: docker build -f deploy/Dockerfile.servers -t openoid-servers:ci .
-
-      - name: Build the gateway image
-        run: docker build -f deploy/Dockerfile.gateway -t openoid-gateway:ci .
-
+      # The deploy workflow builds the images; this only catches a broken compose file.
       - name: Validate the compose file
         run: docker compose -f deploy/docker-compose.yml config -q

@@ -9,81 +9,27 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build images
+  build-and-deploy:
+    name: Build and deploy on phalanx
     runs-on: [self-hosted, linux, x64, phalanx]
     timeout-minutes: 30
-    permissions:
-      contents: read
-      packages: write
+    concurrency:
+      group: deploy-openoid-gateway
+      cancel-in-progress: false
+    env:
+      OPENOID_GW_TAG: sha-${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - uses: docker/setup-buildx-action@v3
+      # This host is the only deploy target, so the images are built locally and
+      # never pushed to a registry; compose just picks up the local tags.
+      - name: Build the servers image
+        run: docker build -f deploy/Dockerfile.servers -t "ghcr.io/eduardoneville/openoid-servers:${OPENOID_GW_TAG}" .
 
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push the servers image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/Dockerfile.servers
-          platforms: linux/amd64
-          push: true
-          tags: |
-            ghcr.io/eduardoneville/openoid-servers:latest
-            ghcr.io/eduardoneville/openoid-servers:sha-${{ github.sha }}
-          cache-from: type=gha,scope=servers
-          cache-to: type=gha,mode=max,scope=servers
-
-      - name: Build and push the gateway image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: deploy/Dockerfile.gateway
-          platforms: linux/amd64
-          push: true
-          tags: |
-            ghcr.io/eduardoneville/openoid-gateway:latest
-            ghcr.io/eduardoneville/openoid-gateway:sha-${{ github.sha }}
-          cache-from: type=gha,scope=gateway
-          cache-to: type=gha,mode=max,scope=gateway
-
-  deploy:
-    name: Deploy on phalanx
-    needs: build
-    runs-on: [self-hosted, linux, x64, phalanx]
-    timeout-minutes: 20
-    concurrency:
-      group: deploy-openoid-gateway
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      packages: read
-    env:
-      OPENOID_GW_TAG: sha-${{ github.sha }}
-    steps:
-      # The compose file and the images are all the deploy job needs: no submodules.
-      - uses: actions/checkout@v4
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Pull the images built by the build job
-        run: |
-          docker pull "ghcr.io/eduardoneville/openoid-gateway:${OPENOID_GW_TAG}"
-          docker pull "ghcr.io/eduardoneville/openoid-servers:${OPENOID_GW_TAG}"
+      - name: Build the gateway image
+        run: docker build -f deploy/Dockerfile.gateway -t "ghcr.io/eduardoneville/openoid-gateway:${OPENOID_GW_TAG}" .
 
       - name: Record the running tag for rollback
         id: previous
@@ -133,6 +79,11 @@ jobs:
           fi
           if [ "$PREVIOUS_TAG" = "$OPENOID_GW_TAG" ]; then
             echo "::error::the previous container already ran the failed tag ${OPENOID_GW_TAG}; cannot roll back"
+            exit 1
+          fi
+          # The recorded value is a bare tag; compose resolves it against the gateway repo.
+          if ! docker image inspect "ghcr.io/eduardoneville/openoid-gateway:${PREVIOUS_TAG}" >/dev/null 2>&1; then
+            echo "::error::previous image ${PREVIOUS_TAG} is gone locally; cannot roll back"
             exit 1
           fi
           echo "::error::tag ${OPENOID_GW_TAG} is not healthy; redeploying previous tag ${PREVIOUS_TAG}"
