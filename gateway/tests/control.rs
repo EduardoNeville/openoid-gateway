@@ -349,8 +349,8 @@ async fn paid_connector_requires_key_and_auths_before_execution() {
     assert!(h.control.claims().is_empty());
     assert_eq!(h.fake.total_hits(), 0);
 
-    // Valid key reaches claim, then the C1 connector stub returns 422 and
-    // reports the failure to finish.
+    // Valid key reaches claim, then the real connector executor rejects the
+    // missing credential with 422 provider_not_configured and reports it.
     let (status, _, body) = run(
         &h.router,
         "acme--get_thing",
@@ -359,10 +359,11 @@ async fn paid_connector_requires_key_and_auths_before_execution() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body["error"]["code"], "upstream_error");
+    assert_eq!(body["error"]["code"], "provider_not_configured");
+    assert_eq!(body["error"]["message"], "missing credential ACME_API_KEY");
     assert_eq!(
-        body["error"]["message"],
-        "connector executor not implemented"
+        body["error"]["details"],
+        json!({"reason": "missing_credential", "env": "ACME_API_KEY"})
     );
     let claims = h.control.claims();
     assert_eq!(claims.len(), 1);
@@ -373,7 +374,7 @@ async fn paid_connector_requires_key_and_auths_before_execution() {
     assert_eq!(finishes[0]["status"], "error");
     assert_eq!(
         finishes[0]["error"],
-        "upstream_error: connector executor not implemented"
+        "provider_not_configured: missing credential ACME_API_KEY"
     );
     assert!(finishes[0].get("output").is_none());
     assert_eq!(h.fake.total_hits(), 0);

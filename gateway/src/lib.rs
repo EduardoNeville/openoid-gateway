@@ -1,5 +1,6 @@
 pub mod breaker;
 pub mod config;
+pub mod connector;
 pub mod control;
 pub mod docs;
 pub mod errors;
@@ -25,6 +26,7 @@ use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::config::Config;
+use crate::connector::Connector;
 use crate::control::{CatalogFetch, Control};
 use crate::limits::RateLimiter;
 use crate::registry::Registry;
@@ -37,6 +39,7 @@ pub struct AppState {
     pub registry: ArcSwap<Registry>,
     pub hosted: Registry,
     pub control: Control,
+    pub connector: Connector,
     pub upstream: Upstream,
     pub limiter: RateLimiter,
     pub started_at: Instant,
@@ -44,6 +47,17 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(config: Config, registry: Registry) -> anyhow::Result<Arc<Self>> {
+        let connector = Connector::new(config.upstream.request_timeout)?;
+        Self::new_with_connector(config, registry, connector)
+    }
+
+    /// Builds state with an explicit connector executor (tests pass the
+    /// private-network-allowing constructor here; production never does).
+    pub fn new_with_connector(
+        config: Config,
+        registry: Registry,
+        connector: Connector,
+    ) -> anyhow::Result<Arc<Self>> {
         let client = reqwest::Client::builder()
             .connect_timeout(config.upstream.connect_timeout)
             .pool_max_idle_per_host(16)
@@ -69,6 +83,7 @@ impl AppState {
             registry: ArcSwap::from_pointee(registry),
             hosted,
             control,
+            connector,
             upstream,
             limiter,
             started_at: Instant::now(),

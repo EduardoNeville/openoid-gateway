@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::AppState;
+use crate::connector::ConnectorCall;
 use crate::control::{ClaimOutcome, ClaimRequest, FinishRequest};
 use crate::errors::{GatewayError, json_response};
 use crate::limits::client_key;
@@ -298,7 +299,7 @@ pub(crate) async fn execute_run(
     let claim = state
         .control
         .claim(&ClaimRequest {
-            account_id,
+            account_id: account_id.clone(),
             endpoint: endpoint.id.clone(),
             input: validated.clone(),
             idem_key,
@@ -311,10 +312,31 @@ pub(crate) async fn execute_run(
 
     let result = match &endpoint.exec {
         Exec::Hosted { .. } | Exec::Native { .. } => state.upstream.run(endpoint, validated).await,
-        Exec::Connector { .. } => Err(GatewayError::from_backend_error(
-            "upstream_error",
-            "connector executor not implemented",
-        )),
+        Exec::Connector {
+            base_url,
+            auth,
+            spec,
+        } => {
+            match connector_credential(state, endpoint, auth.as_ref(), account_id.as_deref()).await
+            {
+                Ok(credential) => {
+                    let call = ConnectorCall {
+                        provider_id: &endpoint.provider,
+                        spec,
+                        provider_auth: auth.as_ref(),
+                        base_url: base_url.as_deref(),
+                        input: &validated,
+                        credential: credential.as_deref(),
+                    };
+                    state
+                        .connector
+                        .execute(&call)
+                        .await
+                        .map_err(GatewayError::from)
+                }
+                Err(err) => Err(err),
+            }
+        }
     };
 
     let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -350,6 +372,44 @@ pub(crate) async fn execute_run(
             Err(err)
         }
     }
+}
+
+/// Resolves a connector credential: configured env var first, then the
+/// account's stored provider key via the control plane. No credential leaves
+/// the executor to report `provider_not_configured` as Node did.
+async fn connector_credential(
+    state: &AppState,
+    endpoint: &Endpoint,
+    auth: Option<&Value>,
+    account_id: Option<&str>,
+) -> Result<Option<String>, GatewayError> {
+    let Some(auth) = auth else {
+        return Ok(None);
+    };
+    if auth.get("in").and_then(Value::as_str) == Some("none") {
+        return Ok(None);
+    }
+    let Some(env) = auth
+        .get("env")
+        .and_then(Value::as_str)
+        .filter(|env| !env.is_empty())
+    else {
+        return Ok(None);
+    };
+    if let Ok(value) = std::env::var(env)
+        && !value.is_empty()
+    {
+        return Ok(Some(value));
+    }
+    if let Some(account_id) = account_id
+        && let Some(key) = state
+            .control
+            .provider_key(account_id, &endpoint.provider)
+            .await?
+    {
+        return Ok(Some(key));
+    }
+    Ok(None)
 }
 
 pub async fn run_endpoint(

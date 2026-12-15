@@ -42,6 +42,7 @@ pub struct FakeControl {
     pub catalog_requests: Mutex<Vec<Option<String>>>,
     pub catalog_error: Mutex<Option<StatusCode>>,
     pub provider_keys: Mutex<HashMap<(String, String), String>>,
+    pub provider_key_requests: Mutex<Vec<Value>>,
     pub provider_key_error: Mutex<Option<StatusCode>>,
     pub fail_finish: Mutex<bool>,
     run_counter: AtomicU64,
@@ -197,6 +198,11 @@ async fn provider_key(
         )
             .into_response();
     }
+    state
+        .provider_key_requests
+        .lock()
+        .unwrap()
+        .push(body.clone());
     let account = body["account_id"].as_str().unwrap_or_default().to_string();
     let provider = body["provider"].as_str().unwrap_or_default().to_string();
     match state
