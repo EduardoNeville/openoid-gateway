@@ -1,0 +1,42 @@
+# syntax=docker/dockerfile:1.7
+# The gateway image: rust:1-slim builder (Debian trixie, glibc 2.41) and
+# debian:trixie-slim runtime, non-root uid 10001. Build from the repo root:
+#   docker build -f deploy/Dockerfile.gateway -t ghcr.io/eduardoneville/openoid-gateway:manual .
+FROM rust:1-slim AS builder
+WORKDIR /src
+
+# Compile dependencies against the real manifest first so src-only rebuilds
+# skip the 194-crate tree. No target cache mount: the final binary must stay
+# in the stage filesystem for COPY --from=builder.
+COPY gateway/Cargo.toml gateway/Cargo.lock ./
+RUN mkdir -p src && echo 'fn main(){}' > src/main.rs
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    cargo build --release --locked
+
+RUN rm -rf src
+COPY gateway/src ./src
+# COPY preserves old mtimes; without touch cargo would relink the stub binary.
+RUN find src -type f -exec touch {} +
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    cargo build --release --locked
+
+FROM debian:trixie-slim
+# reqwest's rustls client loads system roots at Client::build; without this the
+# gateway fails at startup ("No CA certificates were loaded from the system").
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN useradd --system --uid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin gateway
+
+COPY --from=builder /src/target/release/openoid-gateway /usr/local/bin/openoid-gateway
+COPY registry/registry.json /etc/openoid/registry.json
+COPY deploy/servers.json /etc/openoid/servers.json
+COPY deploy/gateway.toml /etc/openoid/gateway.toml
+
+USER 10001:10001
+EXPOSE 8892
+ENV OPENOID_GW_CONFIG=/etc/openoid/gateway.toml \
+    RUST_LOG=info
+
+HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
+  CMD ["/usr/local/bin/openoid-gateway", "--healthcheck"]
+
+ENTRYPOINT ["/usr/local/bin/openoid-gateway"]

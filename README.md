@@ -8,7 +8,8 @@ the Rust crate in `gateway/` serves the REST API, the stateless MCP Streamable
 HTTP endpoint at `/mcp` (three tools: `discover`, `inspect`, `run`) and the
 generated docs (`/SKILL.md`, `/llms.txt`, `/llms-full.txt`, `/openapi.json`).
 Everything is keyless and stateless: no accounts, no keys, no run log, no MCP
-sessions.
+sessions. Both images are built and deployed together: 15 containers, only the
+gateway published on `127.0.0.1:8892` and `proxy-net`.
 
 ## Layout
 
@@ -18,7 +19,10 @@ sessions.
 | `registry/registry.json` | static catalog: 14 providers, 122 endpoints with canonical ids and input schemas |
 | `gateway/` | the Rust crate: `axum` + `rmcp` + `reqwest`, the single MCP server and REST router |
 | `deploy/Dockerfile.servers` | one image `ghcr.io/eduardoneville/openoid-servers` for all 14 |
-| `deploy/docker-compose.yml` | 14 services on the private `openoid-gw-net`, 192m/0.5 cpu each, healthchecks, no published ports |
+| `deploy/Dockerfile.gateway` | the gateway image: multi-stage `rust:1-slim` build, `debian:trixie-slim` runtime, CA certs copied from the builder, non-root uid 10001, `--healthcheck` |
+| `deploy/gateway.toml` | the production config baked into the image at `/etc/openoid/gateway.toml` (keys match `gateway/src/config.rs`) |
+| `deploy/servers.json` | backend name -> `http://<compose-service>:8080`, generated with the registry |
+| `deploy/docker-compose.yml` | 15 services: 14 backends on the private `openoid-gw-net` (192m/0.5 cpu each) plus `gateway` on `openoid-gw-net` + `proxy-net` (256m/1.0 cpu, `127.0.0.1:8892:8892`, Traefik labels for `gateway.openoid.eduardoneville.com`) |
 
 The 14 servers (122 endpoints): aaa-gas-prices 13, artificial-analysis 9,
 carfax 11, edmunds 3, finviz 5, idealist 9, iqair 4, nasdaq 20, secform4 11,
@@ -32,7 +36,7 @@ ycombinator 6. Provider id `yahoo-finance-free` for the `yahoo-finance` service;
 git submodule update --init --recursive
 docker build -f deploy/Dockerfile.servers -t ghcr.io/eduardoneville/openoid-servers:manual .
 OPENOID_GW_TAG=manual docker compose -f deploy/docker-compose.yml up -d --wait --wait-timeout 120
-docker ps --filter label=com.docker.compose.project=openoid-gateway   # want 14 (healthy)
+docker ps --filter label=com.docker.compose.project=openoid-gateway   # want 14 backends (healthy)
 docker run --rm --network openoid-gw-net alpine:3.21 \
   wget -qO- http://nasdaq:8080/health                                 # from a peer container
 OPENOID_GW_TAG=manual docker compose -f deploy/docker-compose.yml down
@@ -40,7 +44,42 @@ OPENOID_GW_TAG=manual docker compose -f deploy/docker-compose.yml down
 
 Each server exposes `GET /health`, `GET /openapi.json` and
 `POST /v1/run {"endpoint":"<id>","input":{...}}` inside the network; nothing is
-published to the host. The gateway service will be the only member on `proxy-net`.
+published to the host. Only the gateway joins `proxy-net`.
+
+## Build and run the stack (gateway + 14 servers)
+
+Both images share the `OPENOID_GW_TAG` tag variable, so one deploy switches
+everything:
+
+```bash
+git submodule update --init --recursive
+docker build -f deploy/Dockerfile.servers -t ghcr.io/eduardoneville/openoid-servers:manual .
+docker build -f deploy/Dockerfile.gateway -t ghcr.io/eduardoneville/openoid-gateway:manual .
+OPENOID_GW_TAG=manual docker compose -f deploy/docker-compose.yml up -d --wait --wait-timeout 180
+docker ps --filter label=com.docker.compose.project=openoid-gateway   # want 15 (healthy)
+curl -s http://127.0.0.1:8892/health                                  # 122 endpoints, 14 backends up
+curl -s http://127.0.0.1:8892/SKILL.md | head -20
+curl -s -X POST http://127.0.0.1:8892/mcp \
+  -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
+  -H 'MCP-Protocol-Version: 2025-06-18' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
+OPENOID_GW_TAG=manual docker compose -f deploy/docker-compose.yml down
+```
+
+`deploy/gateway.toml` is baked into the image at `/etc/openoid/gateway.toml`
+(the image sets `OPENOID_GW_CONFIG`), together with `registry.json` and
+`servers.json` under `/etc/openoid/`. `--check` validates all three without
+starting the server:
+
+```bash
+docker run --rm ghcr.io/eduardoneville/openoid-gateway:manual --check
+# config ok: 122 endpoints, 14 providers, 14 backends
+```
+
+The gateway has no `depends_on`: a backend that is down or still starting is
+a 503 `upstream_unavailable` on `/v1/run`, not a failed gateway start. It
+publishes only `127.0.0.1:8892` on the host (host curl / `tailscale serve`);
+Traefik routes `gateway.openoid.eduardoneville.com` over `proxy-net`.
 
 ## Run the gateway locally
 

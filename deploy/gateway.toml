@@ -1,0 +1,29 @@
+# Production config baked into the gateway image at /etc/openoid/gateway.toml.
+# Keys mirror gateway/src/config.rs; omitted keys fall back to the same defaults.
+
+[server]
+bind = "0.0.0.0:8892"
+public_origin = "https://gateway.openoid.eduardoneville.com"
+
+[registry]
+path = "/etc/openoid/registry.json"
+servers = "/etc/openoid/servers.json"
+probe_interval = "15s"
+
+[upstream]
+connect_timeout = "1s"
+request_timeout = "25s"
+max_inflight_per_backend = 16
+
+[breaker]
+failures_to_open = 5
+open_for = "15s"
+
+[limits]
+max_body_bytes = 1048576
+rate_limit_per_min = 120
+rate_limit_burst = 40
+trust_forwarded_for = true
+
+[mcp]
+public_hosts = ["gateway.openoid.eduardoneville.com"]

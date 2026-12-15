@@ -1,8 +1,8 @@
 name: openoid-gateway
 
-# M0: the 14 free stand-in servers, one shared image, one private network.
-# M1 adds the `gateway` service (Rust, the single MCP + REST front door) on this
-# same project, joined to proxy-net. Only the gateway will be reachable publicly.
+# The 14 free stand-in servers (one shared image) plus the Rust gateway, the
+# single MCP + REST front door, on this same project. Backends live only on the
+# private openoid-gw-net; only the gateway joins proxy-net for Traefik.
 x-server: &server
   image: ghcr.io/eduardoneville/openoid-servers:${OPENOID_GW_TAG:-latest}
   restart: unless-stopped
@@ -19,6 +19,31 @@ x-server: &server
     PORT: "8080"
 
 services:
+  # No depends_on: a backend that is down or still starting must surface as a
+  # 503 from /v1/run, not as a failed gateway start.
+  gateway:
+    image: ghcr.io/eduardoneville/openoid-gateway:${OPENOID_GW_TAG:-latest}
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 256m
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    environment:
+      OPENOID_GW_CONFIG: /etc/openoid/gateway.toml
+      RUST_LOG: info
+    ports:
+      - "127.0.0.1:8892:8892" # loopback only: host curl + tailscale serve; never 0.0.0.0
+    networks: [gw-net, proxy-net]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.openoid-gateway.rule=Host(`gateway.openoid.eduardoneville.com`)"
+      - "traefik.http.routers.openoid-gateway.entrypoints=web"
+      - "traefik.http.services.openoid-gateway.loadbalancer.server.port=8892"
+      - "traefik.docker.network=proxy-net"
+
   aaa-gas-prices:
     <<: *server
     command: ["node", "/srv/servers/aaa-gas-prices/server.mjs"]
@@ -71,3 +96,5 @@ services:
 networks:
   gw-net:
     name: openoid-gw-net
+  proxy-net:
+    external: true
