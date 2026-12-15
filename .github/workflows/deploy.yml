@@ -1,0 +1,139 @@
+name: Deploy openoid-gateway
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build images
+    runs-on: [self-hosted, linux, x64, phalanx]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push the servers image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile.servers
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/eduardoneville/openoid-servers:latest
+            ghcr.io/eduardoneville/openoid-servers:sha-${{ github.sha }}
+          cache-from: type=gha,scope=servers
+          cache-to: type=gha,mode=max,scope=servers
+
+      - name: Build and push the gateway image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile.gateway
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/eduardoneville/openoid-gateway:latest
+            ghcr.io/eduardoneville/openoid-gateway:sha-${{ github.sha }}
+          cache-from: type=gha,scope=gateway
+          cache-to: type=gha,mode=max,scope=gateway
+
+  deploy:
+    name: Deploy on phalanx
+    needs: build
+    runs-on: [self-hosted, linux, x64, phalanx]
+    timeout-minutes: 20
+    concurrency:
+      group: deploy-openoid-gateway
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: read
+    env:
+      OPENOID_GW_TAG: sha-${{ github.sha }}
+    steps:
+      # The compose file and the images are all the deploy job needs: no submodules.
+      - uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull the images built by the build job
+        run: |
+          docker pull "ghcr.io/eduardoneville/openoid-gateway:${OPENOID_GW_TAG}"
+          docker pull "ghcr.io/eduardoneville/openoid-servers:${OPENOID_GW_TAG}"
+
+      - name: Record the running tag for rollback
+        id: previous
+        run: |
+          cid="$(docker ps -q \
+            --filter label=com.docker.compose.project=openoid-gateway \
+            --filter label=com.docker.compose.service=gateway | head -n 1)"
+          image=""
+          if [ -n "$cid" ]; then
+            image="$(docker inspect -f '{{.Config.Image}}' "$cid")"
+          fi
+          tag="${image##*:}"
+          if [ "$image" = "$tag" ]; then tag=""; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "currently running: ${image:-<nothing>}"
+
+      # --wait turns a crash-looping container into a failing step here.
+      - name: Start or update the stack
+        id: up
+        run: docker compose -f deploy/docker-compose.yml up -d --wait --wait-timeout 180
+
+      - name: Health-check the gateway on loopback
+        id: health
+        run: |
+          for attempt in $(seq 1 30); do
+            if curl -fsS --max-time 5 http://127.0.0.1:8892/health >/dev/null 2>&1; then
+              echo "gateway healthy on 127.0.0.1:8892 after ${attempt} attempt(s)"
+              exit 0
+            fi
+            echo "attempt $attempt/30: /health not ready"
+            sleep 2
+          done
+          echo "::error::http://127.0.0.1:8892/health did not answer"
+          exit 1
+
+      - name: Roll back to the previous tag
+        if: failure() && (steps.up.outcome == 'failure' || steps.health.outcome == 'failure')
+        env:
+          PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker ps -a --filter label=com.docker.compose.project=openoid-gateway --format '{{.Names}} {{.Status}}' || true
+          docker logs openoid-gateway-gateway-1 --tail=100 2>/dev/null || true
+          if [ -z "$PREVIOUS_TAG" ]; then
+            echo "::error::no previous tag was running; fix the images before deploying again"
+            exit 1
+          fi
+          if [ "$PREVIOUS_TAG" = "$OPENOID_GW_TAG" ]; then
+            echo "::error::the previous container already ran the failed tag ${OPENOID_GW_TAG}; cannot roll back"
+            exit 1
+          fi
+          echo "::error::tag ${OPENOID_GW_TAG} is not healthy; redeploying previous tag ${PREVIOUS_TAG}"
+          OPENOID_GW_TAG="$PREVIOUS_TAG" docker compose -f deploy/docker-compose.yml up -d --wait --wait-timeout 180

@@ -191,6 +191,55 @@ All four are generated per request from the live registry and the configured
 - `GET /openapi.json` — OpenAPI 3.1.0 with every REST route, `/mcp`, and all 122
   endpoints under `x-endpoints`
 
+## CI, deploy and the tailnet
+
+Both workflows run on the self-hosted runner `phalanx-EduardoNeville-openoid-gateway`
+(`[self-hosted, linux, x64, phalanx]`).
+
+- `.github/workflows/ci.yml` (push + pull request): `cargo fmt --check`,
+  `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`
+  inside the `rust:1-slim` container with the `openoid-cargo-registry` volume
+  cached; builds `openoid-servers:ci` and `openoid-gateway:ci` from both
+  Dockerfiles (submodules initialised) and runs `docker compose -f
+  deploy/docker-compose.yml config -q`. No live smoke calls: the servers proxy
+  real upstreams.
+- `.github/workflows/deploy.yml` (push to `main` or `workflow_dispatch`): builds
+  and pushes `ghcr.io/eduardoneville/openoid-gateway` and
+  `ghcr.io/eduardoneville/openoid-servers` tagged `latest` and `sha-<commit>`,
+  then the same runner pulls both `sha-<commit>` images, runs
+  `OPENOID_GW_TAG=sha-<commit> docker compose -f deploy/docker-compose.yml up -d
+  --wait --wait-timeout 180`, and loops on `http://127.0.0.1:8892/health`. If
+  the swap or the health check fails, it redeploys the tag that was running
+  before the swap and fails the job.
+- Tailnet: `https://phalanx.tail281a7a.ts.net:8892/` (tailnet only, valid TLS).
+  Set up once with `sudo tailscale serve --bg --https=8892 http://127.0.0.1:8892`.
+
+### Going public
+
+The gateway service already carries the Traefik labels for
+`gateway.openoid.eduardoneville.com` on `proxy-net` (and `[mcp]
+public_hosts` in `deploy/gateway.toml` lists that hostname). The `cloudflared`
+tunnel is dashboard-managed (`deepblue-tunnel`,
+`01627bec-9f81-4672-9452-5e748bbdd4c2`), so the public hostname is added in
+the Cloudflare dashboard, not by editing a local config:
+
+1. Cloudflare dashboard -> Zero Trust -> Networks -> Tunnels -> `deepblue-tunnel`
+   -> Public Hostname -> Add a public hostname:
+   - Subdomain: `gateway` (domain `openoid.eduardoneville.com`)
+   - Service: `http://traefik:80`
+2. Create the DNS record for the tunnel:
+
+   ```bash
+   cloudflared tunnel route dns 01627bec-9f81-4672-9452-5e748bbdd4c2 gateway.openoid.eduardoneville.com
+   ```
+
+3. Verify:
+
+   ```bash
+   curl -fsS https://gateway.openoid.eduardoneville.com/health
+   curl -fsS https://gateway.openoid.eduardoneville.com/SKILL.md | head
+   ```
+
 ## Secrets
 
 Only `weather-underground` takes one: `WU_API_KEY` (optional — the server falls

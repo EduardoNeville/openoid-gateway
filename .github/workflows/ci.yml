@@ -1,0 +1,53 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Cargo format, lint and tests
+    runs-on: [self-hosted, linux, x64, phalanx]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # The runner user may have no Rust toolchain; the same rust:1-slim image
+      # the Dockerfile uses builds and tests the crate. The registry volume
+      # caches crates between runs; target is a volume too, so root-owned build
+      # artifacts never land in the runner workspace.
+      - name: Format, clippy and test in rust:1-slim
+        run: |
+          docker volume create openoid-cargo-registry >/dev/null
+          docker volume create openoid-cargo-target >/dev/null
+          docker run --rm -v "$PWD/gateway":/src -w /src \
+            -v openoid-cargo-registry:/usr/local/cargo/registry \
+            -v openoid-cargo-target:/src/target \
+            rust:1-slim sh -c \
+            'cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked'
+
+  image:
+    name: Build images and validate compose
+    runs-on: [self-hosted, linux, x64, phalanx]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # Only build: no live smoke calls, because the servers proxy real upstreams.
+      - name: Build the servers image
+        run: docker build -f deploy/Dockerfile.servers -t openoid-servers:ci .
+
+      - name: Build the gateway image
+        run: docker build -f deploy/Dockerfile.gateway -t openoid-gateway:ci .
+
+      - name: Validate the compose file
+        run: docker compose -f deploy/docker-compose.yml config -q
