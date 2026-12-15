@@ -1,0 +1,16 @@
+{
+  "aaa-gas-prices": "http://aaa-gas-prices:8080",
+  "artificial-analysis": "http://artificial-analysis:8080",
+  "carfax": "http://carfax:8080",
+  "edmunds": "http://edmunds:8080",
+  "finviz": "http://finviz:8080",
+  "idealist": "http://idealist:8080",
+  "iqair": "http://iqair:8080",
+  "nasdaq": "http://nasdaq:8080",
+  "secform4": "http://secform4:8080",
+  "the-companies-api": "http://the-companies-api:8080",
+  "weather-underground": "http://weather-underground:8080",
+  "web3-career": "http://web3-career:8080",
+  "yahoo-finance": "http://yahoo-finance:8080",
+  "ycombinator": "http://ycombinator:8080"
+}
