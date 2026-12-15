@@ -1,0 +1,351 @@
+use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use serde::{Deserialize, Deserializer};
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct Config {
+    pub server: ServerConfig,
+    pub registry: RegistryConfig,
+    pub upstream: UpstreamConfig,
+    pub breaker: BreakerConfig,
+    pub limits: LimitsConfig,
+    pub mcp: McpConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ServerConfig {
+    pub bind: String,
+    pub public_origin: String,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            bind: "0.0.0.0:8892".into(),
+            public_origin: "https://gateway.openoid.eduardoneville.com".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RegistryConfig {
+    pub path: String,
+    pub servers: String,
+    #[serde(deserialize_with = "deserialize_duration")]
+    pub probe_interval: Duration,
+}
+
+impl Default for RegistryConfig {
+    fn default() -> Self {
+        Self {
+            path: "/etc/openoid/registry.json".into(),
+            servers: "/etc/openoid/servers.json".into(),
+            probe_interval: Duration::from_secs(15),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct UpstreamConfig {
+    #[serde(deserialize_with = "deserialize_duration")]
+    pub connect_timeout: Duration,
+    #[serde(deserialize_with = "deserialize_duration")]
+    pub request_timeout: Duration,
+    pub max_inflight_per_backend: usize,
+}
+
+impl Default for UpstreamConfig {
+    fn default() -> Self {
+        Self {
+            connect_timeout: Duration::from_secs(1),
+            request_timeout: Duration::from_secs(25),
+            max_inflight_per_backend: 16,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct BreakerConfig {
+    pub failures_to_open: u32,
+    #[serde(deserialize_with = "deserialize_duration")]
+    pub open_for: Duration,
+}
+
+impl Default for BreakerConfig {
+    fn default() -> Self {
+        Self {
+            failures_to_open: 5,
+            open_for: Duration::from_secs(15),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct LimitsConfig {
+    pub max_body_bytes: usize,
+    pub rate_limit_per_min: u32,
+    pub rate_limit_burst: u32,
+    pub trust_forwarded_for: bool,
+}
+
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        Self {
+            max_body_bytes: 1_048_576,
+            rate_limit_per_min: 120,
+            rate_limit_burst: 40,
+            trust_forwarded_for: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct McpConfig {
+    pub public_hosts: Vec<String>,
+}
+
+impl Config {
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("reading config {}", path.display()))?;
+        let config: Config =
+            toml::from_str(&text).with_context(|| format!("parsing config {}", path.display()))?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn bind_addr(&self) -> anyhow::Result<SocketAddr> {
+        self.server
+            .bind
+            .parse()
+            .with_context(|| format!("invalid server.bind {:?}", self.server.bind))
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        self.bind_addr()?;
+        let origin = reqwest::Url::parse(&self.server.public_origin).with_context(|| {
+            format!(
+                "invalid server.public_origin {:?}",
+                self.server.public_origin
+            )
+        })?;
+        if !matches!(origin.scheme(), "http" | "https") || origin.host().is_none() {
+            bail!(
+                "server.public_origin must be an http(s) URL, got {:?}",
+                self.server.public_origin
+            );
+        }
+        if self.server.public_origin.ends_with('/') {
+            bail!("server.public_origin must not have a trailing slash");
+        }
+        if self.registry.path.trim().is_empty() {
+            bail!("registry.path must not be empty");
+        }
+        if self.registry.servers.trim().is_empty() {
+            bail!("registry.servers must not be empty");
+        }
+        if self.registry.probe_interval.is_zero() {
+            bail!("registry.probe_interval must be greater than zero");
+        }
+        if self.upstream.connect_timeout.is_zero() {
+            bail!("upstream.connect_timeout must be greater than zero");
+        }
+        if self.upstream.request_timeout.is_zero() {
+            bail!("upstream.request_timeout must be greater than zero");
+        }
+        if self.upstream.max_inflight_per_backend == 0 {
+            bail!("upstream.max_inflight_per_backend must be at least 1");
+        }
+        if self.breaker.failures_to_open == 0 {
+            bail!("breaker.failures_to_open must be at least 1");
+        }
+        if self.breaker.open_for.is_zero() {
+            bail!("breaker.open_for must be greater than zero");
+        }
+        if self.limits.max_body_bytes == 0 {
+            bail!("limits.max_body_bytes must be greater than zero");
+        }
+        if self.limits.rate_limit_burst == 0 {
+            bail!("limits.rate_limit_burst must be at least 1");
+        }
+        if self
+            .mcp
+            .public_hosts
+            .iter()
+            .any(|h| h.trim().is_empty() || h.contains("://"))
+        {
+            bail!("mcp.public_hosts must contain bare host names");
+        }
+        Ok(())
+    }
+
+    pub fn healthcheck_host(&self) -> anyhow::Result<String> {
+        let addr = self.bind_addr()?;
+        Ok(match addr.ip() {
+            IpAddr::V4(ip) if ip.is_unspecified() => format!("127.0.0.1:{}", addr.port()),
+            IpAddr::V6(ip) if ip.is_unspecified() => format!("[::1]:{}", addr.port()),
+            IpAddr::V4(ip) => format!("{ip}:{}", addr.port()),
+            IpAddr::V6(ip) => format!("[{ip}]:{}", addr.port()),
+        })
+    }
+}
+
+pub fn parse_duration(raw: &str) -> anyhow::Result<Duration> {
+    let s = raw.trim();
+    let (digits, unit) = if let Some(v) = s.strip_suffix("ms") {
+        (v, "ms")
+    } else if let Some(v) = s.strip_suffix('s') {
+        (v, "s")
+    } else if let Some(v) = s.strip_suffix('m') {
+        (v, "m")
+    } else if let Some(v) = s.strip_suffix('h') {
+        (v, "h")
+    } else {
+        (s, "s")
+    };
+    let n: u64 = digits
+        .trim()
+        .parse()
+        .with_context(|| format!("invalid duration {raw:?}"))?;
+    Ok(match unit {
+        "ms" => Duration::from_millis(n),
+        "s" => Duration::from_secs(n),
+        "m" => Duration::from_secs(n.saturating_mul(60)),
+        "h" => Duration::from_secs(n.saturating_mul(3600)),
+        _ => unreachable!(),
+    })
+}
+
+fn deserialize_duration<'de, D>(deserializer: D) -> Result<Duration, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    parse_duration(&raw).map_err(serde::de::Error::custom)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"
+[server]
+bind = "0.0.0.0:8892"
+public_origin = "https://gateway.openoid.eduardoneville.com"
+
+[registry]
+path = "/etc/openoid/registry.json"
+servers = "/etc/openoid/servers.json"
+probe_interval = "15s"
+
+[upstream]
+connect_timeout = "1s"
+request_timeout = "25s"
+max_inflight_per_backend = 16
+
+[breaker]
+failures_to_open = 5
+open_for = "15s"
+
+[limits]
+max_body_bytes = 1048576
+rate_limit_per_min = 120
+rate_limit_burst = 40
+trust_forwarded_for = true
+
+[mcp]
+public_hosts = ["gateway.openoid.eduardoneville.com"]
+"#;
+
+    #[test]
+    fn parses_full_config() {
+        let cfg: Config = toml::from_str(SAMPLE).unwrap();
+        assert_eq!(cfg.server.bind, "0.0.0.0:8892");
+        assert_eq!(cfg.registry.probe_interval, Duration::from_secs(15));
+        assert_eq!(cfg.upstream.connect_timeout, Duration::from_secs(1));
+        assert_eq!(cfg.upstream.request_timeout, Duration::from_secs(25));
+        assert_eq!(cfg.upstream.max_inflight_per_backend, 16);
+        assert_eq!(cfg.breaker.failures_to_open, 5);
+        assert_eq!(cfg.breaker.open_for, Duration::from_secs(15));
+        assert_eq!(cfg.limits.max_body_bytes, 1_048_576);
+        assert_eq!(cfg.limits.rate_limit_per_min, 120);
+        assert_eq!(cfg.limits.rate_limit_burst, 40);
+        assert!(cfg.limits.trust_forwarded_for);
+        assert_eq!(
+            cfg.mcp.public_hosts,
+            vec!["gateway.openoid.eduardoneville.com".to_string()]
+        );
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn missing_sections_use_defaults() {
+        let cfg: Config = toml::from_str("[server]\nbind = \"127.0.0.1:9000\"\n").unwrap();
+        assert_eq!(cfg.server.bind, "127.0.0.1:9000");
+        assert_eq!(cfg.registry.probe_interval, Duration::from_secs(15));
+        assert_eq!(cfg.upstream.request_timeout, Duration::from_secs(25));
+        assert_eq!(cfg.breaker.failures_to_open, 5);
+        assert_eq!(cfg.limits.max_body_bytes, 1_048_576);
+        assert!(cfg.mcp.public_hosts.is_empty());
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn parses_duration_units() {
+        assert_eq!(parse_duration("250ms").unwrap(), Duration::from_millis(250));
+        assert_eq!(parse_duration("15s").unwrap(), Duration::from_secs(15));
+        assert_eq!(parse_duration("2m").unwrap(), Duration::from_secs(120));
+        assert_eq!(parse_duration("1h").unwrap(), Duration::from_secs(3600));
+        assert_eq!(parse_duration("7").unwrap(), Duration::from_secs(7));
+        assert!(parse_duration("soon").is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_values() {
+        let mut cfg = Config::default();
+        cfg.server.bind = "not-an-addr".into();
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.server.public_origin = "ftp://example.com".into();
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.server.public_origin = "https://example.com/".into();
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.upstream.request_timeout = Duration::ZERO;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.breaker.failures_to_open = 0;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.mcp.public_hosts = vec!["https://example.com".into()];
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn healthcheck_host_replaces_unspecified_bind() {
+        let cfg = Config::default();
+        assert_eq!(cfg.healthcheck_host().unwrap(), "127.0.0.1:8892");
+        let mut cfg = Config::default();
+        cfg.server.bind = "127.0.0.1:9100".into();
+        assert_eq!(cfg.healthcheck_host().unwrap(), "127.0.0.1:9100");
+        let mut cfg = Config::default();
+        cfg.server.bind = "[::]:8892".into();
+        assert_eq!(cfg.healthcheck_host().unwrap(), "[::1]:8892");
+    }
+}

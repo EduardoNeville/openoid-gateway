@@ -1,0 +1,127 @@
+pub mod breaker;
+pub mod config;
+pub mod errors;
+pub mod limits;
+pub mod registry;
+pub mod rest;
+pub mod upstream;
+pub mod validation;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::extract::DefaultBodyLimit;
+use axum::http::StatusCode;
+use axum::middleware;
+use axum::routing::{get, post};
+use tower::limit::ConcurrencyLimitLayer;
+use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
+use tower_http::timeout::TimeoutLayer;
+use tower_http::trace::TraceLayer;
+
+use crate::config::Config;
+use crate::limits::RateLimiter;
+use crate::registry::Registry;
+use crate::upstream::Upstream;
+
+const GLOBAL_CONCURRENCY_LIMIT: usize = 128;
+
+pub struct AppState {
+    pub config: Config,
+    pub registry: Registry,
+    pub upstream: Upstream,
+    pub limiter: RateLimiter,
+    pub started_at: Instant,
+}
+
+impl AppState {
+    pub fn new(config: Config, registry: Registry) -> anyhow::Result<Arc<Self>> {
+        let client = reqwest::Client::builder()
+            .connect_timeout(config.upstream.connect_timeout)
+            .pool_max_idle_per_host(16)
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(format!("openoid-gateway/{}", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        let upstream = Upstream::new(
+            client,
+            &registry.servers,
+            config.breaker.failures_to_open,
+            config.breaker.open_for,
+            config.upstream.max_inflight_per_backend,
+            config.upstream.request_timeout,
+        );
+        let limiter = RateLimiter::new(
+            config.limits.rate_limit_per_min,
+            config.limits.rate_limit_burst,
+        );
+        Ok(Arc::new(Self {
+            config,
+            registry,
+            upstream,
+            limiter,
+            started_at: Instant::now(),
+        }))
+    }
+
+    /// Probes every backend's `GET /health` concurrently and flips up/down state.
+    pub async fn probe_backends(self: &Arc<Self>) {
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, backend) in self.upstream.backends.iter().enumerate() {
+            let state = Arc::clone(self);
+            let url = format!("{}/health", backend.base_url);
+            let name = backend.name.clone();
+            set.spawn(async move {
+                let ok = match state
+                    .upstream
+                    .client
+                    .get(&url)
+                    .timeout(Duration::from_secs(2))
+                    .send()
+                    .await
+                {
+                    Ok(response) => response.status().is_success(),
+                    Err(_) => false,
+                };
+                let previous = state.upstream.backends[idx]
+                    .up
+                    .swap(ok, std::sync::atomic::Ordering::Relaxed);
+                if previous != ok {
+                    tracing::info!(backend = %name, up = ok, "backend health changed");
+                }
+            });
+        }
+        while set.join_next().await.is_some() {}
+    }
+}
+
+pub fn app(state: Arc<AppState>) -> Router {
+    let max_body_bytes = state.config.limits.max_body_bytes;
+    let request_timeout = state.config.upstream.request_timeout + Duration::from_secs(5);
+    Router::new()
+        .route("/health", get(rest::health))
+        .route("/v1/discover", post(rest::discover))
+        .route("/v1/inspect", post(rest::inspect))
+        .route("/v1/run", post(rest::run_endpoint))
+        .route("/public/v1/stats", get(rest::public_stats))
+        .route("/public/v1/endpoints", get(rest::public_endpoints))
+        .route("/public/v1/endpoints/{id}", get(rest::public_endpoint))
+        .route("/public/v1/providers", get(rest::public_providers))
+        .route("/public/v1/categories", get(rest::public_categories))
+        .fallback(rest::not_found)
+        .method_not_allowed_fallback(rest::method_not_allowed)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            rest::rate_limit_middleware,
+        ))
+        .layer(DefaultBodyLimit::max(max_body_bytes))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            request_timeout,
+        ))
+        .layer(ConcurrencyLimitLayer::new(GLOBAL_CONCURRENCY_LIMIT))
+        .layer(PropagateRequestIdLayer::x_request_id())
+        .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
