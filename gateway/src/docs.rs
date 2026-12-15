@@ -463,36 +463,41 @@ pub fn render_openapi(reg: &Registry, config: &Config) -> Value {
 }
 
 pub async fn skill_md(State(state): State<Arc<AppState>>) -> Response {
+    let reg = state.registry.load_full();
     text_response(
-        render_skill_md(&state.registry, &state.config),
+        render_skill_md(&reg, &state.config),
         "text/markdown; charset=utf-8",
     )
 }
 
 pub async fn llms_txt(State(state): State<Arc<AppState>>) -> Response {
+    let reg = state.registry.load_full();
     text_response(
-        render_llms_txt(&state.registry, &state.config),
+        render_llms_txt(&reg, &state.config),
         "text/plain; charset=utf-8",
     )
 }
 
 pub async fn llms_full_txt(State(state): State<Arc<AppState>>) -> Response {
+    let reg = state.registry.load_full();
     text_response(
-        render_llms_full_txt(&state.registry, &state.config),
+        render_llms_full_txt(&reg, &state.config),
         "text/plain; charset=utf-8",
     )
 }
 
 pub async fn openapi(State(state): State<Arc<AppState>>) -> Response {
+    let reg = state.registry.load_full();
     json_doc_response(
-        &render_openapi(&state.registry, &state.config),
+        &render_openapi(&reg, &state.config),
         "application/json; charset=utf-8",
     )
 }
 
 pub async fn agent_skills_index(State(state): State<Arc<AppState>>) -> Response {
+    let reg = state.registry.load_full();
     json_doc_response(
-        &render_agent_skills_index(&state.registry, &state.config),
+        &render_agent_skills_index(&reg, &state.config),
         "application/json; charset=utf-8",
     )
 }

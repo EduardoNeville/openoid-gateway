@@ -58,6 +58,20 @@ impl GatewayError {
         )
     }
 
+    pub fn unauthorized(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::UNAUTHORIZED, "unauthorized", message)
+    }
+
+    pub fn invalid_api_key() -> Self {
+        Self::unauthorized("invalid api key")
+    }
+
+    pub fn api_key_required() -> Self {
+        Self::unauthorized(
+            "send Authorization: Bearer <api key>; free tools need no key, mint one at https://openoid.eduardoneville.com",
+        )
+    }
+
     pub fn rate_limited() -> Self {
         Self {
             retry_after: Some(1),
@@ -176,6 +190,11 @@ mod tests {
                 405,
                 "method_not_allowed",
             ),
+            (
+                GatewayError::unauthorized("invalid api key"),
+                401,
+                "unauthorized",
+            ),
             (GatewayError::rate_limited(), 429, "rate_limited"),
             (
                 GatewayError::upstream_rate_limited("slow down"),
@@ -205,6 +224,21 @@ mod tests {
             assert_eq!(err.body()["error"]["code"], code);
             assert_eq!(err.body()["error"]["message"], err.message);
         }
+    }
+
+    #[test]
+    fn unauthorized_helpers_carry_exact_messages() {
+        let invalid = GatewayError::invalid_api_key();
+        assert_eq!(invalid.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(invalid.code, "unauthorized");
+        assert_eq!(invalid.message, "invalid api key");
+
+        let required = GatewayError::api_key_required();
+        assert_eq!(required.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            required.message,
+            "send Authorization: Bearer <api key>; free tools need no key, mint one at https://openoid.eduardoneville.com"
+        );
     }
 
     #[test]

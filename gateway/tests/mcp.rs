@@ -10,10 +10,13 @@ use axum::routing::{get, post};
 use serde_json::{Value, json};
 
 use openoid_gateway::config::{Config, McpConfig};
-use openoid_gateway::registry::Registry;
+use openoid_gateway::registry::{CatalogSnapshot, Registry};
 use openoid_gateway::{AppState, app};
 
+mod common;
+
 const REGISTRY_JSON: &str = include_str!("fixtures/registry.json");
+const SNAPSHOT_JSON: &str = include_str!("fixtures/catalog_snapshot.json");
 
 #[derive(Default)]
 struct FakeBackend {
@@ -79,10 +82,19 @@ fn servers_for_all_backends(fake_url: &str) -> String {
 }
 
 async fn start_gateway(tweak: impl FnOnce(&mut Config)) -> (String, Arc<FakeBackend>) {
+    let (url, fake, _control) = start_gateway_with_control(tweak).await;
+    (url, fake)
+}
+
+async fn start_gateway_with_control(
+    tweak: impl FnOnce(&mut Config),
+) -> (String, Arc<FakeBackend>, Arc<common::FakeControl>) {
     let (fake_url, fake) = start_fake_backend().await;
     let registry =
         Registry::from_json(REGISTRY_JSON, &servers_for_all_backends(&fake_url)).unwrap();
+    let (control_url, control) = common::start_fake_control().await;
     let mut config = Config::default();
+    common::configure_control(&mut config, &control_url);
     tweak(&mut config);
     let state = AppState::new(config, registry).unwrap();
     let router = app(state);
@@ -91,7 +103,7 @@ async fn start_gateway(tweak: impl FnOnce(&mut Config)) -> (String, Arc<FakeBack
     tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     });
-    (format!("http://{addr}/mcp"), fake)
+    (format!("http://{addr}/mcp"), fake, control)
 }
 
 fn client() -> reqwest::Client {
@@ -219,6 +231,113 @@ async fn call_tool(url: &str, name: &str, arguments: Value) -> Value {
     .await;
     assert_eq!(status, StatusCode::OK);
     body
+}
+
+async fn start_gateway_merged(
+    tweak: impl FnOnce(&mut Config),
+) -> (String, Arc<FakeBackend>, Arc<common::FakeControl>) {
+    let (fake_url, fake) = start_fake_backend().await;
+    let value: Value = serde_json::from_str(REGISTRY_JSON).unwrap();
+    let mut servers = serde_json::Map::new();
+    for ep in value["endpoints"].as_array().unwrap() {
+        let backend = ep["backend"].as_str().unwrap().to_string();
+        servers.insert(backend, json!(fake_url));
+    }
+    servers.insert("openoid-native".into(), json!(fake_url));
+    let hosted = Registry::from_json(REGISTRY_JSON, &Value::Object(servers).to_string()).unwrap();
+    let snapshot: CatalogSnapshot = serde_json::from_str(SNAPSHOT_JSON).unwrap();
+    let merged = hosted.with_snapshot(&snapshot);
+    let (control_url, control) = common::start_fake_control().await;
+    let mut config = Config::default();
+    common::configure_control(&mut config, &control_url);
+    tweak(&mut config);
+    let state = AppState::new(config, merged).unwrap();
+    let router = app(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    (format!("http://{addr}/mcp"), fake, control)
+}
+
+async fn call_tool_headers(
+    url: &str,
+    name: &str,
+    arguments: Value,
+    headers: &[(&str, &str)],
+) -> Value {
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": {"name": name, "arguments": arguments}
+    });
+    let mut request = client()
+        .post(url)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-06-18")
+        .json(&body);
+    for (key, value) in headers {
+        request = request.header(*key, *value);
+    }
+    let response = request.send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json().await.unwrap()
+}
+
+#[tokio::test]
+async fn tools_call_run_threads_auth_and_idempotency_headers() {
+    let (url, fake, control) = start_gateway_merged(|_| {}).await;
+    control.add_account("ok_key", "acct_1");
+
+    let args = json!({"endpoint": "nativeco--compute", "input": {"value": "v"}});
+
+    // Paid native endpoint with no key -> tool error unauthorized, no claim.
+    let body = call_tool_headers(&url, "run", args.clone(), &[]).await;
+    let result = &body["result"];
+    assert_eq!(result["isError"], true);
+    let parsed: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(parsed["error"]["code"], "unauthorized");
+    assert!(control.claims().is_empty());
+    assert_eq!(fake.hits().len(), 0);
+
+    // Invalid key -> unauthorized invalid api key.
+    let body = call_tool_headers(&url, "run", args.clone(), &[("x-api-key", "bad")]).await;
+    let result = &body["result"];
+    assert_eq!(result["isError"], true);
+    let parsed: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(parsed["error"]["code"], "unauthorized");
+    assert_eq!(parsed["error"]["message"], "invalid api key");
+    assert!(control.claims().is_empty());
+
+    // Valid bearer key reaches claim, native backend and finish.
+    let body = call_tool_headers(
+        &url,
+        "run",
+        args,
+        &[
+            ("authorization", "Bearer ok_key"),
+            ("idempotency-key", "mcp-idem"),
+        ],
+    )
+    .await;
+    let result = &body["result"];
+    assert_eq!(result["isError"], false, "unexpected result: {result}");
+    let envelope = &result["structuredContent"];
+    assert_eq!(envelope["status"], "ok");
+    assert_eq!(envelope["endpoint"], "nativeco--compute");
+    assert_eq!(envelope["output"]["echo_endpoint"], "nativeco--compute");
+    let claims = control.claims();
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0]["account_id"], "acct_1");
+    assert_eq!(claims[0]["idem_key"], "mcp-idem");
+    assert_eq!(control.finishes()[0]["status"], "ok");
+    assert_eq!(fake.hits().len(), 1);
+    assert_eq!(fake.hits()[0].0, "nativeco--compute");
 }
 
 #[tokio::test]

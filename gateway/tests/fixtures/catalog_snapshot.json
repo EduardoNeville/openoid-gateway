@@ -1,0 +1,126 @@
+{
+  "version": "v1",
+  "generated_at": "2026-12-15T00:00:00.000Z",
+  "providers": [
+    {
+      "id": "acme",
+      "name": "Acme Data",
+      "description": "Paid connector provider used by the gateway tests.",
+      "url": "https://acme.example.com",
+      "docs_url": "https://docs.acme.example.com",
+      "base_url": "https://api.acme.example.com",
+      "auth": { "in": "header", "name": "X-API-Key", "env": "ACME_API_KEY" }
+    },
+    {
+      "id": "nativeco",
+      "name": "Native Co",
+      "description": "Endpoints served by the native backend.",
+      "url": "https://nativeco.example.com",
+      "docs_url": null,
+      "base_url": null,
+      "auth": null
+    }
+  ],
+  "endpoints": [
+    {
+      "id": "acme--get_thing",
+      "provider": "acme",
+      "name": "Get thing",
+      "description": "Fetch one paid thing from Acme.",
+      "category": "tools",
+      "tags": ["acme", "things"],
+      "price_micros": 1000,
+      "price_type": "per_call",
+      "free": false,
+      "kind": "http",
+      "handler": null,
+      "spec": { "method": "GET", "path": "/things/{id}" },
+      "input_schema": {
+        "type": "object",
+        "properties": { "id": { "type": "string" } },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "source": "catalog"
+    },
+    {
+      "id": "acme--pay_unitized",
+      "provider": "acme",
+      "name": "Pay unitized",
+      "description": "Paid connector endpoint with the same kind as the executor.",
+      "category": "tools",
+      "tags": ["acme"],
+      "price_micros": 2000,
+      "price_type": "unitized",
+      "free": false,
+      "kind": "http",
+      "handler": null,
+      "spec": { "method": "POST", "path": "/pay" },
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "source": "catalog"
+    },
+    {
+      "id": "nativeco--compute",
+      "provider": "nativeco",
+      "name": "Compute value",
+      "description": "Run one paid native computation.",
+      "category": "compute",
+      "tags": ["native"],
+      "price_micros": 500,
+      "price_type": "per_call",
+      "free": false,
+      "kind": "native",
+      "handler": "compute",
+      "spec": null,
+      "input_schema": {
+        "type": "object",
+        "properties": { "value": { "type": "string" } },
+        "required": ["value"],
+        "additionalProperties": false
+      },
+      "source": "catalog"
+    },
+    {
+      "id": "nativeco--ping",
+      "provider": "nativeco",
+      "name": "Ping",
+      "description": "Free native ping endpoint.",
+      "category": "compute",
+      "tags": ["native", "free"],
+      "price_micros": 0,
+      "price_type": "free",
+      "free": true,
+      "kind": "native",
+      "handler": "ping",
+      "spec": null,
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "source": "catalog"
+    },
+    {
+      "id": "nasdaq--get_stock_quote",
+      "provider": "acme",
+      "name": "Colliding snapshot row",
+      "description": "Must be skipped because the hosted registry owns this id.",
+      "category": "equities",
+      "tags": [],
+      "price_micros": 0,
+      "price_type": "free",
+      "free": true,
+      "kind": "native",
+      "handler": "x",
+      "spec": null,
+      "input_schema": { "type": "object" },
+      "source": "catalog"
+    }
+  ]
+}

@@ -64,7 +64,32 @@ async fn main() -> anyhow::Result<()> {
 
     let addr = config.bind_addr()?;
     let state = AppState::new(config, registry)?;
+    let mut catalog_etag: Option<String> = None;
+    if let Err(err) = state.refresh_catalog(&mut catalog_etag).await {
+        tracing::warn!(
+            error = %err.message,
+            "initial catalog fetch failed; serving the hosted registry only"
+        );
+    }
     state.probe_backends().await;
+
+    let refresh_state = state.clone();
+    let refresh_interval = state.config.control.catalog_refresh;
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(refresh_interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        ticker.tick().await;
+        let mut etag = catalog_etag;
+        loop {
+            ticker.tick().await;
+            if let Err(err) = refresh_state.refresh_catalog(&mut etag).await {
+                tracing::debug!(
+                    error = %err.message,
+                    "catalog refresh failed; keeping the current registry"
+                );
+            }
+        }
+    });
 
     let probe_state = state.clone();
     let probe_interval = state.config.registry.probe_interval;
@@ -81,9 +106,10 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("binding {addr}"))?;
+    let endpoints = state.registry.load().endpoints.len();
     tracing::info!(
         %addr,
-        endpoints = state.registry.endpoints.len(),
+        endpoints,
         backends = state.upstream.backends.len(),
         "openoid-gateway listening"
     );

@@ -14,6 +14,7 @@ pub struct Config {
     pub breaker: BreakerConfig,
     pub limits: LimitsConfig,
     pub mcp: McpConfig,
+    pub control: ControlConfig,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -118,6 +119,26 @@ pub struct McpConfig {
     pub public_hosts: Vec<String>,
 }
 
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ControlConfig {
+    pub url: String,
+    #[serde(deserialize_with = "deserialize_duration")]
+    pub request_timeout: Duration,
+    #[serde(deserialize_with = "deserialize_duration")]
+    pub catalog_refresh: Duration,
+}
+
+impl Default for ControlConfig {
+    fn default() -> Self {
+        Self {
+            url: "http://openoid:8890".into(),
+            request_timeout: Duration::from_secs(2),
+            catalog_refresh: Duration::from_secs(30),
+        }
+    }
+}
+
 impl Config {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let text = std::fs::read_to_string(path)
@@ -197,6 +218,23 @@ impl Config {
             .any(|h| h.trim().is_empty() || h.contains("://"))
         {
             bail!("mcp.public_hosts must contain bare host names");
+        }
+        if self.control.url.trim().is_empty() {
+            bail!("control.url must not be empty");
+        }
+        let control_url = reqwest::Url::parse(&self.control.url)
+            .with_context(|| format!("invalid control.url {:?}", self.control.url))?;
+        if !matches!(control_url.scheme(), "http" | "https") || control_url.host().is_none() {
+            bail!(
+                "control.url must be an http(s) URL, got {:?}",
+                self.control.url
+            );
+        }
+        if self.control.request_timeout.is_zero() {
+            bail!("control.request_timeout must be greater than zero");
+        }
+        if self.control.catalog_refresh.is_zero() {
+            bail!("control.catalog_refresh must be greater than zero");
         }
         Ok(())
     }
@@ -278,6 +316,11 @@ trust_headers = ["cf-connecting-ip"]
 
 [mcp]
 public_hosts = ["gateway.openoid.eduardoneville.com"]
+
+[control]
+url = "http://openoid:8890"
+request_timeout = "2s"
+catalog_refresh = "30s"
 "#;
 
     #[test]
@@ -299,6 +342,9 @@ public_hosts = ["gateway.openoid.eduardoneville.com"]
             cfg.mcp.public_hosts,
             vec!["gateway.openoid.eduardoneville.com".to_string()]
         );
+        assert_eq!(cfg.control.url, "http://openoid:8890");
+        assert_eq!(cfg.control.request_timeout, Duration::from_secs(2));
+        assert_eq!(cfg.control.catalog_refresh, Duration::from_secs(30));
         cfg.validate().unwrap();
     }
 
@@ -312,6 +358,8 @@ public_hosts = ["gateway.openoid.eduardoneville.com"]
         assert_eq!(cfg.limits.max_body_bytes, 1_048_576);
         assert_eq!(cfg.limits.trust_headers, vec!["cf-connecting-ip"]);
         assert!(cfg.mcp.public_hosts.is_empty());
+        assert_eq!(cfg.control.request_timeout, Duration::from_secs(2));
+        assert_eq!(cfg.control.catalog_refresh, Duration::from_secs(30));
         cfg.validate().unwrap();
     }
 
@@ -353,6 +401,18 @@ public_hosts = ["gateway.openoid.eduardoneville.com"]
 
         let mut cfg = Config::default();
         cfg.limits.trust_headers = vec!["bad header".into()];
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.control.url = "ftp://openoid".into();
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.control.request_timeout = Duration::ZERO;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.control.catalog_refresh = Duration::ZERO;
         assert!(cfg.validate().is_err());
     }
 

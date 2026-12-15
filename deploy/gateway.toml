@@ -29,6 +29,11 @@ rate_limit_burst = 40
 trust_headers = ["cf-connecting-ip"]
 trust_forwarded_for = true
 
+[control]
+url = "http://openoid:8890"
+request_timeout = "2s"
+catalog_refresh = "30s"
+
 [mcp]
 # Public Cloudflare/Traefik host plus the tailnet host; localhost is always allowed.
 public_hosts = ["gateway.openoid.eduardoneville.com", "phalanx.tail281a7a.ts.net"]

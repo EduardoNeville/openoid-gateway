@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, bail};
@@ -16,28 +16,44 @@ pub struct Provider {
     pub url: Option<String>,
     #[serde(default)]
     pub docs_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<Value>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone)]
+pub enum Exec {
+    Hosted {
+        backend: String,
+        repo_id: String,
+    },
+    Native {
+        backend: String,
+    },
+    Connector {
+        base_url: Option<String>,
+        auth: Option<Value>,
+        spec: Value,
+    },
+}
+
+#[derive(Debug, Clone)]
 pub struct Endpoint {
     pub id: String,
     pub provider: String,
     pub backend: String,
     pub repo_id: String,
     pub name: String,
-    #[serde(default)]
     pub description: String,
     pub category: String,
-    #[serde(default)]
     pub tags: Vec<String>,
-    #[serde(default)]
     pub keywords: Vec<String>,
-    #[serde(default)]
     pub aliases: Vec<String>,
-    #[serde(default)]
     pub price_micros: i64,
-    #[serde(default)]
     pub input_schema: Value,
+    pub free: bool,
+    pub exec: Exec,
 }
 
 impl Endpoint {
@@ -59,8 +75,28 @@ impl Endpoint {
     }
 
     pub fn is_free(&self) -> bool {
-        self.price_micros == 0
+        self.free
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct HostedEndpoint {
+    id: String,
+    provider: String,
+    backend: String,
+    repo_id: String,
+    name: String,
+    #[serde(default)]
+    description: String,
+    category: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    keywords: Vec<String>,
+    #[serde(default)]
+    aliases: Vec<String>,
+    #[serde(default)]
+    input_schema: Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -68,7 +104,48 @@ struct RegistryFile {
     #[serde(default)]
     providers: Vec<Provider>,
     #[serde(default)]
-    endpoints: Vec<Endpoint>,
+    endpoints: Vec<HostedEndpoint>,
+}
+
+/// The control plane's live catalog snapshot (`GET /internal/catalog`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CatalogSnapshot {
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub generated_at: Option<String>,
+    #[serde(default)]
+    pub providers: Vec<Provider>,
+    #[serde(default)]
+    pub endpoints: Vec<SnapshotEndpoint>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SnapshotEndpoint {
+    pub id: String,
+    pub provider: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub price_micros: i64,
+    #[serde(default)]
+    pub free: bool,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub spec: Value,
+    #[serde(default)]
+    pub input_schema: Value,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub auth: Option<Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -77,7 +154,7 @@ pub struct Registry {
     pub endpoints: Vec<Endpoint>,
     pub servers: BTreeMap<String, String>,
     pub by_id: HashMap<String, usize>,
-    pub by_repo: HashMap<String, usize>,
+    pub by_alias: HashMap<String, usize>,
     pub provider_by_id: HashMap<String, usize>,
 }
 
@@ -106,6 +183,19 @@ pub struct DiscoverPage {
     pub items: Vec<Discovered>,
 }
 
+fn parse_servers(servers_json: &str) -> anyhow::Result<BTreeMap<String, String>> {
+    let servers: BTreeMap<String, String> =
+        serde_json::from_str(servers_json).context("parsing servers.json")?;
+    for (name, url) in &servers {
+        let parsed = reqwest::Url::parse(url)
+            .with_context(|| format!("servers.json has an invalid URL for {name}: {url:?}"))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            bail!("servers.json URL for {name} must be http(s): {url:?}");
+        }
+    }
+    Ok(servers)
+}
+
 impl Registry {
     pub fn load(registry_path: &Path, servers_path: &Path) -> anyhow::Result<Self> {
         let registry_text = std::fs::read_to_string(registry_path)
@@ -119,19 +209,9 @@ impl Registry {
     pub fn from_json(registry_json: &str, servers_json: &str) -> anyhow::Result<Self> {
         let file: RegistryFile =
             serde_json::from_str(registry_json).context("parsing registry.json")?;
-        let servers: BTreeMap<String, String> =
-            serde_json::from_str(servers_json).context("parsing servers.json")?;
-
-        for (name, url) in &servers {
-            let parsed = reqwest::Url::parse(url)
-                .with_context(|| format!("servers.json has an invalid URL for {name}: {url:?}"))?;
-            if !matches!(parsed.scheme(), "http" | "https") {
-                bail!("servers.json URL for {name} must be http(s): {url:?}");
-            }
-        }
+        let servers = parse_servers(servers_json)?;
 
         let providers = file.providers;
-        let endpoints = file.endpoints;
         let provider_by_id: HashMap<String, usize> = providers
             .iter()
             .enumerate()
@@ -139,8 +219,9 @@ impl Registry {
             .collect();
 
         let mut by_id = HashMap::new();
-        let mut by_repo = HashMap::new();
-        for (i, ep) in endpoints.iter().enumerate() {
+        let mut by_alias = HashMap::new();
+        let mut endpoints = Vec::with_capacity(file.endpoints.len());
+        for ep in file.endpoints {
             if !provider_by_id.contains_key(&ep.provider) {
                 bail!(
                     "endpoint {} references unknown provider {:?}",
@@ -155,12 +236,32 @@ impl Registry {
                     ep.backend
                 );
             }
-            if by_id.insert(ep.id.clone(), i).is_some() {
+            let index = endpoints.len();
+            if by_id.insert(ep.id.clone(), index).is_some() {
                 bail!("duplicate endpoint id {:?}", ep.id);
             }
-            if by_repo.insert(ep.repo_id.clone(), i).is_some() {
+            if by_alias.insert(ep.repo_id.clone(), index).is_some() {
                 bail!("duplicate repo_id {:?}", ep.repo_id);
             }
+            endpoints.push(Endpoint {
+                id: ep.id,
+                provider: ep.provider,
+                backend: ep.backend.clone(),
+                repo_id: ep.repo_id.clone(),
+                name: ep.name,
+                description: ep.description,
+                category: ep.category,
+                tags: ep.tags,
+                keywords: ep.keywords,
+                aliases: ep.aliases,
+                price_micros: 0,
+                input_schema: ep.input_schema,
+                free: true,
+                exec: Exec::Hosted {
+                    backend: ep.backend,
+                    repo_id: ep.repo_id,
+                },
+            });
         }
 
         Ok(Self {
@@ -168,23 +269,116 @@ impl Registry {
             endpoints,
             servers,
             by_id,
-            by_repo,
+            by_alias,
             provider_by_id,
         })
+    }
+
+    /// Merges a live control-plane snapshot into the hosted registry. Hosted
+    /// entries win on id collisions; snapshot rows carry no aliases.
+    pub fn with_snapshot(&self, snapshot: &CatalogSnapshot) -> Self {
+        let mut providers = self.providers.clone();
+        let mut provider_ids: HashSet<String> = providers.iter().map(|p| p.id.clone()).collect();
+        for provider in &snapshot.providers {
+            if provider_ids.insert(provider.id.clone()) {
+                providers.push(provider.clone());
+            }
+        }
+
+        let snapshot_providers: HashMap<&str, &Provider> = snapshot
+            .providers
+            .iter()
+            .map(|p| (p.id.as_str(), p))
+            .collect();
+
+        let mut endpoints = self.endpoints.clone();
+        let mut by_id: HashMap<String, usize> = self
+            .endpoints
+            .iter()
+            .enumerate()
+            .map(|(i, ep)| (ep.id.clone(), i))
+            .collect();
+
+        for ep in &snapshot.endpoints {
+            if by_id.contains_key(&ep.id) {
+                continue;
+            }
+            let provider = snapshot_providers.get(ep.provider.as_str()).copied();
+            let exec = match ep.kind.as_str() {
+                "native" => Exec::Native {
+                    backend: "openoid-native".to_string(),
+                },
+                "http" => Exec::Connector {
+                    base_url: ep
+                        .base_url
+                        .clone()
+                        .or_else(|| provider.and_then(|p| p.base_url.clone())),
+                    auth: ep
+                        .auth
+                        .clone()
+                        .or_else(|| provider.and_then(|p| p.auth.clone())),
+                    spec: ep.spec.clone(),
+                },
+                _ => continue,
+            };
+            let backend = match &exec {
+                Exec::Native { backend } => backend.clone(),
+                _ => String::new(),
+            };
+            let index = endpoints.len();
+            by_id.insert(ep.id.clone(), index);
+            endpoints.push(Endpoint {
+                id: ep.id.clone(),
+                provider: ep.provider.clone(),
+                backend,
+                repo_id: ep.id.clone(),
+                name: ep.name.clone(),
+                description: ep.description.clone(),
+                category: ep.category.clone(),
+                tags: ep.tags.clone(),
+                keywords: Vec::new(),
+                aliases: Vec::new(),
+                price_micros: ep.price_micros,
+                input_schema: ep.input_schema.clone(),
+                free: ep.free,
+                exec,
+            });
+        }
+
+        let provider_by_id: HashMap<String, usize> = providers
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.id.clone(), i))
+            .collect();
+        let mut by_alias = HashMap::new();
+        for (i, ep) in endpoints.iter().enumerate() {
+            if let Exec::Hosted { repo_id, .. } = &ep.exec {
+                by_alias.insert(repo_id.clone(), i);
+            }
+        }
+
+        Self {
+            providers,
+            endpoints,
+            servers: self.servers.clone(),
+            by_id,
+            by_alias,
+            provider_by_id,
+        }
     }
 
     pub fn provider(&self, id: &str) -> Option<&Provider> {
         self.provider_by_id.get(id).map(|&i| &self.providers[i])
     }
 
-    /// Accepts the canonical id, the backend's raw repo id, or any spelling that
-    /// normalises to the canonical id.
+    /// Accepts the canonical id, a hosted endpoint's raw repo id, or any
+    /// spelling that normalises to the canonical id.
     pub fn resolve(&self, input: &str) -> Option<&Endpoint> {
         let trimmed = input.trim();
         if let Some(&i) = self.by_id.get(trimmed) {
             return Some(&self.endpoints[i]);
         }
-        if let Some(&i) = self.by_repo.get(trimmed) {
+        if let Some(&i) = self.by_alias.get(trimmed) {
             return Some(&self.endpoints[i]);
         }
         let normalized = normalize_endpoint_id(trimmed)?;
@@ -383,6 +577,11 @@ mod tests {
     use std::collections::HashSet;
 
     const REGISTRY_JSON: &str = include_str!("../tests/fixtures/registry.json");
+    const SNAPSHOT_JSON: &str = include_str!("../tests/fixtures/catalog_snapshot.json");
+
+    fn snapshot() -> CatalogSnapshot {
+        serde_json::from_str(SNAPSHOT_JSON).unwrap()
+    }
 
     fn fixture() -> Registry {
         let servers = servers_for_all_backends(REGISTRY_JSON);
@@ -631,6 +830,145 @@ mod tests {
             .to_lowercase();
             assert!(hay.contains("vin"), "unexpected hit {}", ep.id);
         }
+    }
+
+    #[test]
+    fn merges_snapshot_providers_and_endpoints_without_hosted_collisions() {
+        let hosted = fixture();
+        let snapshot = snapshot();
+        let merged = hosted.with_snapshot(&snapshot);
+        assert_eq!(hosted.endpoints.len(), 122);
+        assert_eq!(merged.endpoints.len(), 126);
+        assert_eq!(merged.providers.len(), 16);
+        assert_eq!(merged.endpoints.iter().filter(|e| e.is_free()).count(), 123);
+        assert_eq!(merged.categories().len(), 10);
+        assert_eq!(merged.categories()["equities"], 26);
+
+        // The hosted endpoint wins the id collision with the snapshot row.
+        let nasdaq = merged.resolve("nasdaq--get_stock_quote").unwrap();
+        assert_eq!(nasdaq.provider, "nasdaq");
+        assert_ne!(nasdaq.name, "Colliding snapshot row");
+        assert_eq!(
+            merged
+                .endpoints
+                .iter()
+                .filter(|e| e.id == "nasdaq--get_stock_quote")
+                .count(),
+            1
+        );
+
+        // Hosted raw repo ids still resolve as aliases; snapshot rows resolve by
+        // their canonical id only.
+        assert_eq!(
+            merged
+                .resolve("aaa-gas-prices--~get_national_average")
+                .unwrap()
+                .id,
+            "aaa_gas_prices--get_national_average"
+        );
+        assert!(merged.resolve("acme--get_thing").is_some());
+        assert!(merged.provider("acme").is_some());
+        assert!(merged.provider("nativeco").is_some());
+    }
+
+    #[test]
+    fn snapshot_endpoints_carry_native_and_connector_exec_kinds() {
+        let merged = fixture().with_snapshot(&snapshot());
+
+        let connector = merged.resolve("acme--get_thing").unwrap();
+        assert!(!connector.is_free());
+        assert_eq!(connector.price_micros, 1000);
+        assert!(connector.keywords.is_empty());
+        assert!(connector.aliases.is_empty());
+        match &connector.exec {
+            Exec::Connector {
+                base_url,
+                auth,
+                spec,
+            } => {
+                assert_eq!(base_url.as_deref(), Some("https://api.acme.example.com"));
+                assert_eq!(auth.as_ref().unwrap()["in"], "header");
+                assert_eq!(auth.as_ref().unwrap()["name"], "X-API-Key");
+                assert_eq!(spec["path"], "/things/{id}");
+            }
+            other => panic!("expected connector exec, got {other:?}"),
+        }
+
+        let native = merged.resolve("nativeco--compute").unwrap();
+        assert!(!native.is_free());
+        assert_eq!(native.backend, "openoid-native");
+        assert!(matches!(
+            &native.exec,
+            Exec::Native { backend } if backend == "openoid-native"
+        ));
+
+        let free_native = merged.resolve("nativeco--ping").unwrap();
+        assert!(free_native.is_free());
+
+        let hosted = merged.resolve("nasdaq--get_stock_quote").unwrap();
+        assert!(hosted.is_free());
+        assert_eq!(hosted.price_micros, 0);
+        match &hosted.exec {
+            Exec::Hosted { backend, repo_id } => {
+                assert_eq!(backend, "nasdaq");
+                assert_eq!(repo_id, "nasdaq--get_stock_quote");
+            }
+            other => panic!("expected hosted exec, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn merged_discovery_keeps_hosted_weights_and_finds_snapshot_rows() {
+        let merged = fixture().with_snapshot(&snapshot());
+
+        let page = merged.discover(&DiscoverQuery {
+            query: Some("stock quote".into()),
+            ..Default::default()
+        });
+        let top = &merged.endpoints[page.items[0].index];
+        assert_eq!(top.id, "nasdaq--get_stock_quote");
+        assert_eq!(page.items[0].score, 19);
+
+        let page = merged.discover(&DiscoverQuery {
+            query: Some("native computation".into()),
+            ..Default::default()
+        });
+        assert!(
+            page.items
+                .iter()
+                .any(|item| merged.endpoints[item.index].id == "nativeco--compute"),
+            "snapshot endpoints are discoverable"
+        );
+
+        let page = merged.discover(&DiscoverQuery {
+            provider: Some("acme".into()),
+            ..Default::default()
+        });
+        assert_eq!(page.total, 2);
+        assert_eq!(page.items[0].score, 0);
+    }
+
+    #[test]
+    fn snapshot_ignores_unknown_kinds() {
+        let snapshot = CatalogSnapshot {
+            version: None,
+            generated_at: None,
+            providers: vec![],
+            endpoints: vec![
+                serde_json::from_value(json!({
+                    "id": "acme--weird",
+                    "provider": "acme",
+                    "name": "Weird",
+                    "kind": "grpc",
+                    "free": true,
+                    "spec": {}
+                }))
+                .unwrap(),
+            ],
+        };
+        let merged = fixture().with_snapshot(&snapshot);
+        assert_eq!(merged.endpoints.len(), 122);
+        assert!(merged.resolve("acme--weird").is_none());
     }
 
     #[test]

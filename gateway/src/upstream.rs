@@ -8,7 +8,7 @@ use tokio::sync::Semaphore;
 
 use crate::breaker::Breaker;
 use crate::errors::GatewayError;
-use crate::registry::Endpoint;
+use crate::registry::{Endpoint, Exec};
 
 pub struct Backend {
     pub name: String,
@@ -75,10 +75,24 @@ impl Upstream {
     }
 
     pub async fn run(&self, endpoint: &Endpoint, input: Value) -> Result<Value, GatewayError> {
-        let backend_idx =
-            self.index.get(&endpoint.backend).copied().ok_or_else(|| {
+        let (backend_name, target) = match &endpoint.exec {
+            Exec::Hosted { backend, repo_id } => (backend.as_str(), repo_id.as_str()),
+            Exec::Native { backend } => (backend.as_str(), endpoint.id.as_str()),
+            Exec::Connector { .. } => {
+                return Err(GatewayError::internal_error(
+                    "connector endpoints are not backend calls",
+                ));
+            }
+        };
+        let backend_idx = self.index.get(backend_name).copied().ok_or_else(|| {
+            if matches!(endpoint.exec, Exec::Native { .. }) {
+                GatewayError::upstream_unavailable(format!(
+                    "backend {backend_name} is not configured"
+                ))
+            } else {
                 GatewayError::internal_error("endpoint backend is not configured")
-            })?;
+            }
+        })?;
         let backend = &self.backends[backend_idx];
 
         if !backend.up.load(Ordering::Relaxed) {
@@ -102,7 +116,7 @@ impl Upstream {
         }
 
         let url = format!("{}/v1/run", backend.base_url);
-        let body = json!({ "endpoint": endpoint.repo_id, "input": input });
+        let body = json!({ "endpoint": target, "input": input });
         let response = match self
             .client
             .post(&url)

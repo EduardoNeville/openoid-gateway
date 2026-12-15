@@ -56,6 +56,7 @@ fn schema(value: Value) -> Arc<JsonObject> {
 }
 
 fn instructions(state: &AppState) -> String {
+    let reg = state.registry.load_full();
     format!(
         "Openoid is a keyless gateway to {endpoints} free data endpoints from {providers} providers. \
 Always call discover first, then inspect the chosen endpoint, then run it with input matching the \
@@ -70,8 +71,8 @@ iqair (city and world air quality), aaa-gas-prices (US gas and EV charging price
 web3.career (Web3 jobs and companies), idealist (nonprofit jobs, internships, volunteering), carfax \
 (vehicle listings, value, history), edmunds (makes, vehicle details, inventory). Every tool is free \
 and keyless; a failed call costs nothing, read the error code before retrying.",
-        endpoints = state.registry.endpoints.len(),
-        providers = state.registry.providers.len(),
+        endpoints = reg.endpoints.len(),
+        providers = reg.providers.len(),
     )
 }
 
@@ -135,6 +136,10 @@ keyless; returns {run_id, status, endpoint, elapsed_ms, output} or an error obje
                     "input": {
                         "type": "object",
                         "description": "Arguments matching the endpoint's input_schema. Defaults to {}."
+                    },
+                    "idempotency_key": {
+                        "type": "string",
+                        "description": "Optional idempotency key; repeats with the same key replay the first result."
                     }
                 }
             })),
@@ -193,8 +198,12 @@ impl ServerHandler for GatewayMcp {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<rmcp::RoleServer>,
+        context: RequestContext<rmcp::RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        let headers = context
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .map(|parts| &parts.headers);
         let args = request.arguments.unwrap_or_default();
         match request.name.as_ref() {
             "discover" => {
@@ -209,8 +218,9 @@ impl ServerHandler for GatewayMcp {
                         ErrorData::invalid_params("limit must be an integer", None)
                     })?,
                 };
+                let reg = self.state.registry.load_full();
                 let page = rest::discover_page(
-                    &self.state.registry,
+                    &reg,
                     &DiscoverQuery {
                         query: Some(query),
                         provider,
@@ -222,22 +232,31 @@ impl ServerHandler for GatewayMcp {
             }
             "inspect" => {
                 let endpoint = required_str(&args, "endpoint")?;
-                let result = match self.state.registry.resolve(endpoint) {
-                    Some(ep) => success_result(rest::inspect_body(&self.state.registry, ep)),
+                let reg = self.state.registry.load_full();
+                let result = match reg.resolve(endpoint) {
+                    Some(ep) => success_result(rest::inspect_body(&reg, ep)),
                     None => error_result(GatewayError::endpoint_not_found(endpoint)),
                 };
                 Ok(result.into())
             }
             "run" => {
                 let endpoint = required_str(&args, "endpoint")?;
-                let Some(ep) = self.state.registry.resolve(endpoint) else {
+                let reg = self.state.registry.load_full();
+                let Some(ep) = reg.resolve(endpoint) else {
                     return Ok(error_result(GatewayError::endpoint_not_found(endpoint)).into());
                 };
                 let input = args.get("input").cloned().unwrap_or_else(|| json!({}));
-                let result = match rest::execute_run(&self.state, ep, input).await {
-                    Ok(envelope) => success_result(envelope),
-                    Err(err) => error_result(err),
-                };
+                let idem_key = args
+                    .get("idempotency_key")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let result =
+                    match rest::execute_run(&self.state, ep, input, headers, idem_key.as_deref())
+                        .await
+                    {
+                        Ok(envelope) => success_result(envelope),
+                        Err(err) => error_result(err),
+                    };
                 Ok(result.into())
             }
             other => Err(ErrorData::invalid_params(

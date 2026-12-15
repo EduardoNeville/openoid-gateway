@@ -1,5 +1,6 @@
 pub mod breaker;
 pub mod config;
+pub mod control;
 pub mod docs;
 pub mod errors;
 pub mod limits;
@@ -12,6 +13,7 @@ pub mod validation;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use arc_swap::ArcSwap;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::http::StatusCode;
@@ -23,6 +25,7 @@ use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::config::Config;
+use crate::control::{CatalogFetch, Control};
 use crate::limits::RateLimiter;
 use crate::registry::Registry;
 use crate::upstream::Upstream;
@@ -31,7 +34,9 @@ const GLOBAL_CONCURRENCY_LIMIT: usize = 128;
 
 pub struct AppState {
     pub config: Config,
-    pub registry: Registry,
+    pub registry: ArcSwap<Registry>,
+    pub hosted: Registry,
+    pub control: Control,
     pub upstream: Upstream,
     pub limiter: RateLimiter,
     pub started_at: Instant,
@@ -57,13 +62,43 @@ impl AppState {
             config.limits.rate_limit_per_min,
             config.limits.rate_limit_burst,
         );
+        let control = Control::new(&config.control)?;
+        let hosted = registry.clone();
         Ok(Arc::new(Self {
             config,
-            registry,
+            registry: ArcSwap::from_pointee(registry),
+            hosted,
+            control,
             upstream,
             limiter,
             started_at: Instant::now(),
         }))
+    }
+
+    /// Fetches the control-plane catalog and swaps in the merged registry.
+    /// A 304 keeps the current registry; errors leave it untouched.
+    pub async fn refresh_catalog(
+        &self,
+        etag: &mut Option<String>,
+    ) -> Result<(), crate::errors::GatewayError> {
+        match self.control.catalog(etag.as_deref()).await? {
+            CatalogFetch::NotModified => Ok(()),
+            CatalogFetch::Updated {
+                etag: new_etag,
+                snapshot,
+            } => {
+                let merged = self.hosted.with_snapshot(&snapshot);
+                tracing::info!(
+                    endpoints = merged.endpoints.len(),
+                    providers = merged.providers.len(),
+                    version = snapshot.version.as_deref().unwrap_or(""),
+                    "catalog snapshot merged"
+                );
+                self.registry.store(Arc::new(merged));
+                *etag = new_etag;
+                Ok(())
+            }
+        }
     }
 
     /// Probes every backend's `GET /health` concurrently and flips up/down state.
@@ -110,6 +145,7 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/public/v1/endpoints/{id}", get(rest::public_endpoint))
         .route("/public/v1/providers", get(rest::public_providers))
         .route("/public/v1/categories", get(rest::public_categories))
+        .route("/registry.json", get(rest::registry_json))
         .route("/SKILL.md", get(docs::skill_md))
         .route("/llms.txt", get(docs::llms_txt))
         .route("/llms-full.txt", get(docs::llms_full_txt))

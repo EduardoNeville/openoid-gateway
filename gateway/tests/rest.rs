@@ -14,6 +14,8 @@ use openoid_gateway::config::Config;
 use openoid_gateway::registry::Registry;
 use openoid_gateway::{AppState, app};
 
+mod common;
+
 const REGISTRY_JSON: &str = include_str!("fixtures/registry.json");
 
 #[derive(Default)]
@@ -117,7 +119,9 @@ fn state_for(fake_url: &str, config: Config) -> Arc<AppState> {
 
 async fn setup(tweak: impl FnOnce(&mut Config)) -> (Arc<FakeBackend>, Arc<AppState>, Router) {
     let (url, fake) = start_fake_backend().await;
+    let (control_url, _control) = common::start_fake_control().await;
     let mut config = Config::default();
+    common::configure_control(&mut config, &control_url);
     tweak(&mut config);
     let state = state_for(&url, config);
     let router = app(state.clone());
@@ -215,7 +219,10 @@ async fn backend_marked_down_returns_503() {
         servers.insert(backend, json!(target));
     }
     let registry = Registry::from_json(REGISTRY_JSON, &Value::Object(servers).to_string()).unwrap();
-    let state = AppState::new(Config::default(), registry).unwrap();
+    let (control_url, _control) = common::start_fake_control().await;
+    let mut config = Config::default();
+    common::configure_control(&mut config, &control_url);
+    let state = AppState::new(config, registry).unwrap();
     state.probe_backends().await;
     let router = app(state);
 

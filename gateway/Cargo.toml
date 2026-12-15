@@ -8,6 +8,7 @@ description = "Hosted Openoid gateway: one REST + MCP front door in front of the
 
 [dependencies]
 anyhow = "1"
+arc-swap = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "matched-path", "query"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 regex = "1"
@@ -16,7 +17,7 @@ rmcp = { version = "3.14", default-features = false, features = ["server", "tran
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "net", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "net", "sync", "fs"] }
 toml = "1.2"
 tower = { version = "0.5", features = ["limit", "timeout"] }
 tower-http = { version = "0.7", default-features = false, features = ["trace", "request-id", "timeout"] }

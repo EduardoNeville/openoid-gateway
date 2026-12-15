@@ -1,20 +1,21 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use axum::Json;
+use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::AppState;
+use crate::control::{ClaimOutcome, ClaimRequest, FinishRequest};
 use crate::errors::{GatewayError, json_response};
 use crate::limits::client_key;
-use crate::registry::{DiscoverQuery, Endpoint, Registry};
+use crate::registry::{DiscoverQuery, Endpoint, Exec, Registry};
 use crate::validation;
 
 #[derive(Debug, Deserialize)]
@@ -43,6 +44,8 @@ pub struct RunRequest {
     pub endpoint: String,
     #[serde(default)]
     pub input: Option<Value>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -108,10 +111,11 @@ pub async fn rate_limit_middleware(
 
 pub async fn health(State(state): State<Arc<AppState>>) -> Response {
     let (up, down) = state.upstream.counts();
+    let reg = state.registry.load_full();
     let body = json!({
         "ok": true,
         "uptime_s": state.started_at.elapsed().as_secs(),
-        "endpoints": state.registry.endpoints.len(),
+        "endpoints": reg.endpoints.len(),
         "backends": { "up": up, "down": down },
     });
     json_response(&body, StatusCode::OK)
@@ -199,8 +203,9 @@ pub async fn discover(
     body: Result<Json<DiscoverRequest>, JsonRejection>,
 ) -> Result<Response, GatewayError> {
     let req = parse_body(body)?;
+    let reg = state.registry.load_full();
     let page = discover_page(
-        &state.registry,
+        &reg,
         &DiscoverQuery {
             query: req.query,
             provider: req.provider,
@@ -218,38 +223,69 @@ pub async fn inspect(
     body: Result<Json<InspectRequest>, JsonRejection>,
 ) -> Result<Response, GatewayError> {
     let req = parse_body(body)?;
-    let endpoint = state
-        .registry
+    let reg = state.registry.load_full();
+    let endpoint = reg
         .resolve(&req.endpoint)
         .ok_or_else(|| GatewayError::endpoint_not_found(&req.endpoint))?;
-    Ok(json_response(
-        &inspect_body(&state.registry, endpoint),
-        StatusCode::OK,
-    ))
+    Ok(json_response(&inspect_body(&reg, endpoint), StatusCode::OK))
 }
 
-static RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-pub(crate) fn new_run_id() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    let counter = RUN_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let mut z = nanos ^ counter.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^= z >> 31;
-    format!("run_{z:016x}")
+/// Extracts the caller key from `Authorization: Bearer <key>` or `X-API-Key`.
+pub(crate) fn extract_api_key(headers: &HeaderMap) -> Option<String> {
+    if let Some(value) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        && let Some((scheme, token)) = value.trim().split_once(char::is_whitespace)
+        && scheme.eq_ignore_ascii_case("Bearer")
+    {
+        let token = token.trim();
+        if !token.is_empty() {
+            return Some(token.to_string());
+        }
+    }
+    headers
+        .get("x-api-key")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(str::to_string)
 }
 
-/// Validates the input against the endpoint schema and dispatches it upstream.
-/// Shared by `POST /v1/run` and the MCP `run` tool.
+fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+/// Authenticates, validates, claims and executes one endpoint, then reports
+/// the outcome to the control plane. Shared by REST `/v1/run` and MCP `run`.
 pub(crate) async fn execute_run(
     state: &AppState,
     endpoint: &Endpoint,
     input: Value,
+    headers: Option<&HeaderMap>,
+    body_idem_key: Option<&str>,
 ) -> Result<Value, GatewayError> {
+    let api_key = headers.and_then(extract_api_key);
+    let account_id = match api_key {
+        Some(key) => match state.control.auth(&key).await? {
+            Some(account_id) => Some(account_id),
+            None => return Err(GatewayError::invalid_api_key()),
+        },
+        None => {
+            if !endpoint.is_free() {
+                return Err(GatewayError::api_key_required());
+            }
+            None
+        }
+    };
+
+    let header_idem = headers
+        .and_then(|headers| headers.get("idempotency-key"))
+        .and_then(|value| value.to_str().ok());
+    let idem_key = non_empty_trimmed(header_idem)
+        .or_else(|| non_empty_trimmed(body_idem_key))
+        .map(str::to_string);
+    let idem_key = if account_id.is_some() { idem_key } else { None };
+
     let validated =
         validation::validate_input(&endpoint.input_schema, &input).map_err(|issues| {
             GatewayError::invalid_input(
@@ -259,35 +295,110 @@ pub(crate) async fn execute_run(
         })?;
 
     let started = Instant::now();
-    let output = state.upstream.run(endpoint, validated).await?;
+    let claim = state
+        .control
+        .claim(&ClaimRequest {
+            account_id,
+            endpoint: endpoint.id.clone(),
+            input: validated.clone(),
+            idem_key,
+        })
+        .await?;
+    let run_id = match claim {
+        ClaimOutcome::Replay(replay) => return Ok(replay),
+        ClaimOutcome::New { run_id } => run_id,
+    };
+
+    let result = match &endpoint.exec {
+        Exec::Hosted { .. } | Exec::Native { .. } => state.upstream.run(endpoint, validated).await,
+        Exec::Connector { .. } => Err(GatewayError::from_backend_error(
+            "upstream_error",
+            "connector executor not implemented",
+        )),
+    };
+
     let elapsed_ms = started.elapsed().as_millis() as u64;
-    Ok(json!({
-        "run_id": new_run_id(),
-        "status": "ok",
-        "endpoint": endpoint.id,
-        "cost_micros": 0,
-        "cost_usd": 0,
-        "elapsed_ms": elapsed_ms,
-        "output": output,
-    }))
+    match result {
+        Ok(output) => {
+            let finish = FinishRequest::ok(run_id.clone(), elapsed_ms, output.clone());
+            let envelope = json!({
+                "run_id": run_id,
+                "status": "ok",
+                "endpoint": endpoint.id,
+                "cost_micros": 0,
+                "cost_usd": 0,
+                "elapsed_ms": elapsed_ms,
+                "output": output,
+            });
+            if let Err(err) = state.control.finish(&finish).await {
+                tracing::warn!(error = %err.message, "control finish failed");
+            }
+            Ok(envelope)
+        }
+        Err(err) => {
+            if let Err(finish_err) = state
+                .control
+                .finish(&FinishRequest::error(
+                    run_id,
+                    elapsed_ms,
+                    format!("{}: {}", err.code, err.message),
+                ))
+                .await
+            {
+                tracing::warn!(error = %finish_err.message, "control finish failed");
+            }
+            Err(err)
+        }
+    }
 }
 
 pub async fn run_endpoint(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     body: Result<Json<RunRequest>, JsonRejection>,
 ) -> Result<Response, GatewayError> {
     let req = parse_body(body)?;
-    let endpoint = state
-        .registry
+    let reg = state.registry.load_full();
+    let endpoint = reg
         .resolve(&req.endpoint)
         .ok_or_else(|| GatewayError::endpoint_not_found(&req.endpoint))?;
     let input = req.input.unwrap_or_else(|| json!({}));
-    let body = execute_run(&state, endpoint, input).await?;
+    let body = execute_run(
+        &state,
+        endpoint,
+        input,
+        Some(&headers),
+        req.idempotency_key.as_deref(),
+    )
+    .await?;
     Ok(json_response(&body, StatusCode::OK))
 }
 
+pub async fn registry_json(State(state): State<Arc<AppState>>) -> Result<Response, GatewayError> {
+    let bytes = tokio::fs::read(&state.config.registry.path)
+        .await
+        .map_err(|err| {
+            tracing::error!(
+                path = %state.config.registry.path,
+                error = %err,
+                "reading hosted registry failed"
+            );
+            GatewayError::internal_error("hosted registry unavailable")
+        })?;
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = StatusCode::OK;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
 pub async fn public_stats(State(state): State<Arc<AppState>>) -> Response {
-    let reg = &state.registry;
+    let reg = state.registry.load_full();
     let body = json!({
         "endpoint_count": reg.endpoints.len(),
         "provider_count": reg.providers.len(),
@@ -301,10 +412,11 @@ pub async fn public_endpoints(
     State(state): State<Arc<AppState>>,
     Query(query): Query<PublicEndpointsQuery>,
 ) -> Response {
+    let reg = state.registry.load_full();
     let q = query.q.unwrap_or_default();
     let limit = query.limit.as_deref().and_then(|s| s.parse::<i64>().ok());
     let offset = query.offset.as_deref().and_then(|s| s.parse::<i64>().ok());
-    let page = state.registry.discover(&DiscoverQuery {
+    let page = reg.discover(&DiscoverQuery {
         query: Some(q.clone()),
         provider: query.provider,
         category: query.category,
@@ -315,7 +427,7 @@ pub async fn public_endpoints(
     let items: Vec<Value> = page
         .items
         .iter()
-        .map(|item| card(&state.registry.endpoints[item.index]))
+        .map(|item| card(&reg.endpoints[item.index]))
         .collect();
     let body = json!({
         "query": q,
@@ -332,18 +444,15 @@ pub async fn public_endpoint(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Response, GatewayError> {
-    let endpoint = state
-        .registry
+    let reg = state.registry.load_full();
+    let endpoint = reg
         .resolve(&id)
         .ok_or_else(|| GatewayError::endpoint_not_found(&id))?;
-    Ok(json_response(
-        &inspect_body(&state.registry, endpoint),
-        StatusCode::OK,
-    ))
+    Ok(json_response(&inspect_body(&reg, endpoint), StatusCode::OK))
 }
 
 pub async fn public_providers(State(state): State<Arc<AppState>>) -> Response {
-    let reg = &state.registry;
+    let reg = state.registry.load_full();
     let items: Vec<Value> = reg
         .providers
         .iter()
@@ -370,7 +479,8 @@ pub async fn public_providers(State(state): State<Arc<AppState>>) -> Response {
 }
 
 pub async fn public_categories(State(state): State<Arc<AppState>>) -> Response {
-    let rows = state.registry.categories();
+    let reg = state.registry.load_full();
+    let rows = reg.categories();
     let items: Vec<Value> = rows
         .iter()
         .map(|(id, count)| {
