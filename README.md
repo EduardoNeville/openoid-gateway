@@ -3,18 +3,22 @@
 The hosted Openoid gateway: **one MCP + REST front door** in front of the 14
 free stand-in servers in `servers/`.
 
-State: **M0** — the 14 servers are containerised here as one shared image and
-one private compose network. The Rust router (the single MCP server, REST
-`/v1/discover|inspect|run`, `/SKILL.md`, `/llms.txt`) lands in M1 and joins the
-same compose project as the `gateway` service.
+State: **M1** — the 122-endpoint registry is generated from the 14 servers, and
+the Rust crate in `gateway/` serves the REST API, the stateless MCP Streamable
+HTTP endpoint at `/mcp` (three tools: `discover`, `inspect`, `run`) and the
+generated docs (`/SKILL.md`, `/llms.txt`, `/llms-full.txt`, `/openapi.json`).
+Everything is keyless and stateless: no accounts, no keys, no run log, no MCP
+sessions.
 
 ## Layout
 
 | path | role |
 | `servers/<name>` | git submodules: the 14 free servers (Node 22, built-ins only, no deps) |
+| `scripts/build-registry.mjs` | generates `registry/registry.json` (122 endpoints) and `deploy/servers.json` from the 14 handlers |
+| `registry/registry.json` | static catalog: 14 providers, 122 endpoints with canonical ids and input schemas |
+| `gateway/` | the Rust crate: `axum` + `rmcp` + `reqwest`, the single MCP server and REST router |
 | `deploy/Dockerfile.servers` | one image `ghcr.io/eduardoneville/openoid-servers` for all 14 |
 | `deploy/docker-compose.yml` | 14 services on the private `openoid-gw-net`, 192m/0.5 cpu each, healthchecks, no published ports |
-| `gateway/` | (M1) the Rust crate: `axum` + `rmcp` + `reqwest`, the single MCP server and REST router |
 
 The 14 servers (122 endpoints): aaa-gas-prices 13, artificial-analysis 9,
 carfax 11, edmunds 3, finviz 5, idealist 9, iqair 4, nasdaq 20, secform4 11,
@@ -36,7 +40,117 @@ OPENOID_GW_TAG=manual docker compose -f deploy/docker-compose.yml down
 
 Each server exposes `GET /health`, `GET /openapi.json` and
 `POST /v1/run {"endpoint":"<id>","input":{...}}` inside the network; nothing is
-published to the host. The gateway will be the only member on `proxy-net`.
+published to the host. The gateway service will be the only member on `proxy-net`.
+
+## Run the gateway locally
+
+```bash
+cd gateway
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --release
+```
+
+Point a config file at the repo's registry and servers files, then start it:
+
+```toml
+# /tmp/gateway.toml — omitted sections keep the defaults in src/config.rs
+[server]
+bind = "127.0.0.1:8892"
+public_origin = "https://gateway.openoid.eduardoneville.com"
+
+[registry]
+path = "/path/to/openoid-gateway/registry/registry.json"
+servers = "/path/to/openoid-gateway/deploy/servers.json"
+
+[mcp]
+public_hosts = ["gateway.openoid.eduardoneville.com"]
+```
+
+```bash
+./target/release/openoid-gateway --config /tmp/gateway.toml --check   # validate config + registry
+./target/release/openoid-gateway --config /tmp/gateway.toml           # serve
+./target/release/openoid-gateway --config /tmp/gateway.toml --healthcheck
+curl -s http://127.0.0.1:8892/health
+```
+
+`--config` also reads `OPENOID_GW_CONFIG` and defaults to
+`/etc/openoid/gateway.toml`. Without live backends, `/v1/run` answers 503
+`upstream_unavailable`; `/v1/discover`, `/v1/inspect`, `/public/v1/*`, `/mcp`
+and the generated docs work from the registry alone.
+
+### REST
+
+All routes are keyless JSON with `cache-control: no-store`; every endpoint id
+accepts the canonical form (`nasdaq--get_stock_quote`) or the original repo id
+as an alias.
+
+```bash
+curl -s -X POST http://127.0.0.1:8892/v1/discover \
+  -H 'content-type: application/json' -d '{"query":"stock quote","provider":"nasdaq"}'
+curl -s -X POST http://127.0.0.1:8892/v1/inspect \
+  -H 'content-type: application/json' -d '{"endpoint":"nasdaq--get_stock_quote"}'
+curl -s -X POST http://127.0.0.1:8892/v1/run \
+  -H 'content-type: application/json' \
+  -d '{"endpoint":"nasdaq--get_stock_quote","input":{"symbol":"AAPL"}}'
+```
+
+Also: `GET /health`, `GET /public/v1/stats`, `GET /public/v1/endpoints`,
+`GET /public/v1/endpoints/{id}`, `GET /public/v1/providers`,
+`GET /public/v1/categories`.
+
+## MCP (Streamable HTTP)
+
+`POST /mcp` is a stateless MCP Streamable HTTP endpoint (no `Mcp-Session-Id`;
+`GET`/`DELETE` return 405). It exposes exactly three tools:
+
+- `discover {query, limit?: 1..50 (default 10), provider?}` — same payload as `/v1/discover`
+- `inspect {endpoint}` — same payload as `/v1/inspect`, with the authoritative `input_schema`
+- `run {endpoint, input?}` — same envelope as `/v1/run`
+
+Tool failures (validation 400, upstream 422/429/502/503/504) come back as a tool
+result with `isError: true` and the REST error JSON as text; unknown tools are
+JSON-RPC `-32602`. There is no `runs` tool: the gateway keeps no run history.
+
+The `Host` header must be in `[mcp] public_hosts` or `localhost`, `127.0.0.1`,
+`::1` (anything else is 403). Requests need `content-type: application/json` and
+`accept: application/json, text/event-stream`; send
+`MCP-Protocol-Version: 2025-06-18` (supported: `2025-06-18`, `2025-03-26`).
+
+```bash
+curl -s -X POST http://127.0.0.1:8892/mcp \
+  -H 'content-type: application/json' \
+  -H 'accept: application/json, text/event-stream' \
+  -H 'MCP-Protocol-Version: 2025-06-18' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
+
+curl -s -X POST http://127.0.0.1:8892/mcp \
+  -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"discover","arguments":{"query":"weather forecast","limit":3}}}'
+```
+
+Attach it from an MCP client:
+
+```bash
+claude mcp add --transport http openoid https://gateway.openoid.eduardoneville.com/mcp
+```
+
+```json
+{ "mcpServers": { "openoid": { "type": "http", "url": "https://gateway.openoid.eduardoneville.com/mcp" } } }
+```
+
+## Generated docs
+
+All four are generated per request from the live registry and the configured
+`server.public_origin`, so counts and provider tables never drift:
+
+- `GET /SKILL.md` — Agent Skill `openoid`; install with
+  `mkdir -p ~/.claude/skills/openoid && curl -fsS <origin>/SKILL.md -o ~/.claude/skills/openoid/SKILL.md`
+- `GET /llms.txt` — short agent-facing overview with discover/inspect/run examples
+- `GET /llms-full.txt` — `llms.txt` + `SKILL.md` + FAQ
+- `GET /openapi.json` — OpenAPI 3.1.0 with every REST route, `/mcp`, and all 122
+  endpoints under `x-endpoints`
 
 ## Secrets
 

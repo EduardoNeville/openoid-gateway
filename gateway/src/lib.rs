@@ -1,7 +1,9 @@
 pub mod breaker;
 pub mod config;
+pub mod docs;
 pub mod errors;
 pub mod limits;
+pub mod mcp;
 pub mod registry;
 pub mod rest;
 pub mod upstream;
@@ -108,6 +110,11 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/public/v1/endpoints/{id}", get(rest::public_endpoint))
         .route("/public/v1/providers", get(rest::public_providers))
         .route("/public/v1/categories", get(rest::public_categories))
+        .route("/SKILL.md", get(docs::skill_md))
+        .route("/llms.txt", get(docs::llms_txt))
+        .route("/llms-full.txt", get(docs::llms_full_txt))
+        .route("/openapi.json", get(docs::openapi))
+        .route_service("/mcp", mcp::service(state.clone()))
         .fallback(rest::not_found)
         .method_not_allowed_fallback(rest::method_not_allowed)
         .layer(middleware::from_fn_with_state(

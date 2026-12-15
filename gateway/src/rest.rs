@@ -140,7 +140,7 @@ fn card(ep: &Endpoint) -> Value {
     })
 }
 
-fn inspect_body(reg: &Registry, ep: &Endpoint) -> Value {
+pub(crate) fn inspect_body(reg: &Registry, ep: &Endpoint) -> Value {
     let mut obj = card(ep);
     let map = obj.as_object_mut().expect("card is an object");
     map.insert("input_schema".into(), ep.input_schema.clone());
@@ -165,7 +165,7 @@ fn inspect_body(reg: &Registry, ep: &Endpoint) -> Value {
     obj
 }
 
-fn discover_page(reg: &Registry, query: &DiscoverQuery) -> Value {
+pub(crate) fn discover_page(reg: &Registry, query: &DiscoverQuery) -> Value {
     let page = reg.discover(query);
     pub_items(page.total, page.offset, page.limit, &page.items, |item| {
         let ep = &reg.endpoints[item.index];
@@ -230,7 +230,7 @@ pub async fn inspect(
 
 static RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn new_run_id() -> String {
+pub(crate) fn new_run_id() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
@@ -243,16 +243,13 @@ fn new_run_id() -> String {
     format!("run_{z:016x}")
 }
 
-pub async fn run_endpoint(
-    State(state): State<Arc<AppState>>,
-    body: Result<Json<RunRequest>, JsonRejection>,
-) -> Result<Response, GatewayError> {
-    let req = parse_body(body)?;
-    let endpoint = state
-        .registry
-        .resolve(&req.endpoint)
-        .ok_or_else(|| GatewayError::endpoint_not_found(&req.endpoint))?;
-    let input = req.input.unwrap_or_else(|| json!({}));
+/// Validates the input against the endpoint schema and dispatches it upstream.
+/// Shared by `POST /v1/run` and the MCP `run` tool.
+pub(crate) async fn execute_run(
+    state: &AppState,
+    endpoint: &Endpoint,
+    input: Value,
+) -> Result<Value, GatewayError> {
     let validated =
         validation::validate_input(&endpoint.input_schema, &input).map_err(|issues| {
             GatewayError::invalid_input(
@@ -264,7 +261,7 @@ pub async fn run_endpoint(
     let started = Instant::now();
     let output = state.upstream.run(endpoint, validated).await?;
     let elapsed_ms = started.elapsed().as_millis() as u64;
-    let body = json!({
+    Ok(json!({
         "run_id": new_run_id(),
         "status": "ok",
         "endpoint": endpoint.id,
@@ -272,7 +269,20 @@ pub async fn run_endpoint(
         "cost_usd": 0,
         "elapsed_ms": elapsed_ms,
         "output": output,
-    });
+    }))
+}
+
+pub async fn run_endpoint(
+    State(state): State<Arc<AppState>>,
+    body: Result<Json<RunRequest>, JsonRejection>,
+) -> Result<Response, GatewayError> {
+    let req = parse_body(body)?;
+    let endpoint = state
+        .registry
+        .resolve(&req.endpoint)
+        .ok_or_else(|| GatewayError::endpoint_not_found(&req.endpoint))?;
+    let input = req.input.unwrap_or_else(|| json!({}));
+    let body = execute_run(&state, endpoint, input).await?;
     Ok(json_response(&body, StatusCode::OK))
 }
 
