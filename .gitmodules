@@ -40,3 +40,6 @@
 [submodule "servers/ycombinator"]
 	path = servers/ycombinator
 	url = https://github.com/EduardoNeville/ycombinator.git
+[submodule "servers/openoid-native"]
+	path = servers/openoid-native
+	url = https://github.com/EduardoNeville/openoid-native.git

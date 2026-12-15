@@ -7,6 +7,7 @@
   "idealist": "http://idealist:8080",
   "iqair": "http://iqair:8080",
   "nasdaq": "http://nasdaq:8080",
+  "openoid-native": "http://openoid-native:8080",
   "secform4": "http://secform4:8080",
   "the-companies-api": "http://the-companies-api:8080",
   "weather-underground": "http://weather-underground:8080",

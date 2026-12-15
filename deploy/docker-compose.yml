@@ -1,8 +1,9 @@
 name: openoid-gateway
 
-# The 14 free stand-in servers (one shared image) plus the Rust gateway, the
-# single MCP + REST front door, on this same project. Backends live only on the
-# private openoid-gw-net; only the gateway joins proxy-net for Traefik.
+# The 14 free stand-in servers plus openoid-native (one shared image) and the
+# Rust gateway, the single MCP + REST front door, on this same project.
+# Backends live only on the private openoid-gw-net; the gateway joins proxy-net
+# for Traefik and the Node control plane (http://openoid:8890).
 x-server: &server
   image: ghcr.io/eduardoneville/openoid-servers:${OPENOID_GW_TAG:-latest}
   restart: unless-stopped
@@ -34,6 +35,10 @@ services:
     environment:
       OPENOID_GW_CONFIG: /etc/openoid/gateway.toml
       RUST_LOG: info
+    # Shared with the Node control plane: OPENOID_INTERNAL_TOKEN plus provider
+    # credentials. Kept out of the image and out of the repo.
+    env_file:
+      - /home/eduardoneville/.config/openoid-shared/env
     ports:
       - "127.0.0.1:8892:8892" # loopback only: host curl + tailscale serve; never 0.0.0.0
     networks: [gw-net, proxy-net]
@@ -92,6 +97,9 @@ services:
   ycombinator:
     <<: *server
     command: ["node", "/srv/servers/ycombinator/server.mjs"]
+  openoid-native:
+    <<: *server
+    command: ["node", "/srv/servers/openoid-native/server.mjs"]
 
 networks:
   gw-net:

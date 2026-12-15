@@ -146,6 +146,10 @@ for (const id of expected) {
   if (!canonicalIds.has(id)) fail(`missing expected canonical id: ${id}`);
 }
 
+// The native backend serves its endpoints from Node's live catalog, so it is
+// added to servers.json only; the hosted registry stays at 122 endpoints.
+servers['openoid-native'] = 'http://openoid-native:8080';
+
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 const registry = { generated_at: GENERATED_AT, providers, endpoints };
 const sortedServers = Object.fromEntries(Object.entries(servers).sort(([a], [b]) => a.localeCompare(b)));

@@ -6,10 +6,11 @@ use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
 use openoid_gateway::config::Config;
-use openoid_gateway::registry::Registry;
+use openoid_gateway::registry::{CatalogSnapshot, Registry};
 use openoid_gateway::{AppState, app};
 
 const REGISTRY_JSON: &str = include_str!("fixtures/registry.json");
+const SNAPSHOT_JSON: &str = include_str!("fixtures/catalog_snapshot.json");
 
 fn router() -> Router {
     let value: Value = serde_json::from_str(REGISTRY_JSON).unwrap();
@@ -18,7 +19,12 @@ fn router() -> Router {
         let backend = ep["backend"].as_str().unwrap().to_string();
         servers.insert(backend, serde_json::json!("http://127.0.0.1:1"));
     }
-    let registry = Registry::from_json(REGISTRY_JSON, &Value::Object(servers).to_string()).unwrap();
+    let snapshot: CatalogSnapshot = serde_json::from_str(SNAPSHOT_JSON).unwrap();
+    let registry = Registry::from_json(REGISTRY_JSON, &Value::Object(servers).to_string())
+        .unwrap()
+        .with_snapshot(&snapshot);
+    // Merged live counts: 122 hosted + 4 snapshot = 126 endpoints, 16 providers,
+    // 123 free.
     let state = AppState::new(Config::default(), registry).unwrap();
     app(state)
 }
@@ -55,24 +61,28 @@ async fn skill_md_is_generated_from_the_live_registry() {
 
     assert!(body.starts_with("---\nname: openoid\ndescription: "));
     assert!(body.contains("license: MIT"));
-    assert!(body.contains("122 tools"));
-    assert!(body.contains("14 free"));
+    assert!(body.contains("126 tools"));
+    assert!(body.contains("16 providers"));
+    assert!(body.contains("122 hosted free tools from 14 providers"));
+    assert!(body.contains("BYOK"));
+    assert!(body.contains("123 of 126"));
     assert!(body.contains("https://gateway.openoid.eduardoneville.com/v1/discover"));
     assert!(body.contains("https://gateway.openoid.eduardoneville.com/mcp"));
+    assert!(body.contains("POST https://gateway.openoid.eduardoneville.com/mcp"));
     assert!(body.contains("`discover`, `inspect`, `run`"));
     assert!(!body.contains("`runs`"));
-    // Provider table: every provider id with its live count.
-    assert!(body.contains("| `nasdaq` | 20 |"));
-    assert!(body.contains("| `yahoo-finance` | 6 |"));
-    assert!(!body.contains("| `edgar`"));
-    let table_rows = body.lines().filter(|l| l.starts_with("| `")).count();
-    assert_eq!(table_rows, 14);
-    // No per-endpoint schema leaks into the skill.
+    // Key and BYOK guidance points at the Node website.
+    assert!(body.contains("POST https://openoid.eduardoneville.com/v1/keys"));
+    assert!(body.contains("POST https://openoid.eduardoneville.com/v1/provider-keys"));
+    assert!(body.contains("Authorization: Bearer"));
+    assert!(body.contains("provider_not_configured"));
+    // No 151-row provider table and no per-endpoint schema in the skill.
+    assert!(!body.lines().any(|l| l.starts_with("| `")));
     assert!(!body.contains("input_schema\":"));
     assert!(!body.contains("\"properties\""));
     assert!(
-        body.len() <= 3584,
-        "SKILL.md is {} bytes (budget ~3.5 KB)",
+        body.len() <= 4096,
+        "SKILL.md is {} bytes (budget ~4 KB)",
         body.len()
     );
 }
@@ -89,13 +99,20 @@ async fn llms_txt_and_full_share_the_docs_shape() {
     assert_eq!(header_str(&headers, header::CACHE_CONTROL), "no-store");
     for needle in [
         "# Openoid",
+        "123 are free and keyless",
         "## What this is",
         "## When to use it",
         "## Use it now",
         "## Catalog",
         "## Links",
+        "## Keys",
         "## Limits",
-        "122 endpoints, 14 providers",
+        "126 endpoints, 16 providers",
+        "123 free to run",
+        "122 hosted free tools from 14 providers",
+        "POST https://openoid.eduardoneville.com/v1/keys",
+        "POST https://openoid.eduardoneville.com/v1/provider-keys",
+        "Authorization: Bearer",
         "nasdaq--get_stock_quote",
         "POST /v1/discover",
         "/v1/inspect",
@@ -113,13 +130,14 @@ async fn llms_txt_and_full_share_the_docs_shape() {
     assert_eq!(status, StatusCode::OK);
     assert!(full.contains(&txt));
     assert!(full.contains("name: openoid"));
+    assert!(full.contains("POST https://openoid.eduardoneville.com/v1/keys"));
     assert!(full.contains("## Providers"));
     assert!(full.contains("## FAQ"));
     assert!(full.contains("no runs tool"));
 }
 
 #[tokio::test]
-async fn openapi_lists_routes_mcp_and_all_endpoints() {
+async fn openapi_lists_routes_mcp_and_bounded_endpoint_count() {
     let app = router();
     let (status, headers, body) = get(&app, "/openapi.json").await;
     assert_eq!(status, StatusCode::OK);
@@ -157,15 +175,20 @@ async fn openapi_lists_routes_mcp_and_all_endpoints() {
     ] {
         assert!(doc["paths"][path].is_object(), "missing path {path}");
     }
-    let endpoints = doc["x-endpoints"].as_array().unwrap();
-    assert_eq!(endpoints.len(), 122);
-    assert!(endpoints.iter().all(|e| e["id"].is_string()
-        && e["input_schema"].is_object()
-        && e["provider"].is_string()));
+    // No x-endpoints array: it would be multi-MB for the full catalog.
+    assert!(doc.get("x-endpoints").is_none());
+    assert_eq!(doc["x-endpoint-count"], 126);
     assert!(
-        endpoints
-            .iter()
-            .any(|e| e["id"] == "nasdaq--get_stock_quote")
+        doc["info"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("126 endpoints")
+    );
+    assert!(
+        doc["info"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("/v1/discover")
     );
 }
 

@@ -10,9 +10,11 @@ use sha2::{Digest, Sha256};
 
 use crate::AppState;
 use crate::config::Config;
-use crate::registry::{Endpoint, Registry};
+use crate::registry::{Exec, Registry};
 
 const DEFAULT_PREVIEW_CHARS: usize = 82;
+/// The Node website origin: key minting and provider-key storage live there.
+const KEY_ORIGIN: &str = "https://openoid.eduardoneville.com";
 const SKILL_DESCRIPTION: &str = "Free hosted data tools for agents - stock and crypto quotes, financials, weather, air quality, jobs, company data, vehicle listings, Web3, YC directory, LLM benchmarks. Discover and run them over REST or MCP. Use when you need live outside data instead of writing a scraper or signing up for a vendor.";
 
 fn text_response(body: String, content_type: &'static str) -> Response {
@@ -74,59 +76,139 @@ fn provider_count(reg: &Registry, id: &str) -> usize {
     reg.endpoints.iter().filter(|e| e.provider == id).count()
 }
 
-fn provider_table(reg: &Registry) -> String {
-    let mut rows = String::from("| provider | tools | answers |\n|---|---|---|\n");
-    for provider in &reg.providers {
-        rows.push_str(&format!(
-            "| `{}` | {} | {} |\n",
-            provider.id,
-            provider_count(reg, &provider.id),
-            one_line(&provider.description, DEFAULT_PREVIEW_CHARS)
-        ));
+/// Hosted endpoints and the distinct providers that serve them.
+fn hosted_stats(reg: &Registry) -> (usize, usize) {
+    let mut providers = std::collections::HashSet::new();
+    let mut count = 0;
+    for ep in &reg.endpoints {
+        if matches!(ep.exec, Exec::Hosted { .. }) {
+            count += 1;
+            providers.insert(ep.provider.as_str());
+        }
     }
-    rows
+    (count, providers.len())
 }
 
 pub fn render_skill_md(reg: &Registry, config: &Config) -> String {
     let origin = &config.server.public_origin;
     let endpoints = reg.endpoints.len();
     let providers = reg.providers.len();
-    format!(
-        "---\n\
-name: openoid\n\
-description: {description}\n\
-license: MIT\n\
-compatibility: Needs HTTPS access to {origin}. REST works from any shell with curl; MCP is Streamable \
-HTTP at {origin}/mcp. No credentials needed for the {providers} providers.\n\
----\n\n\
-# Openoid\n\n\
-Call these instead of writing a scraper or signing up for a vendor. {providers} free,\n\
-keyless providers, {endpoints} tools, one origin. Every id is `<provider>--<operation>`.\n\n\
-## Flow (always in this order)\n\n\
-1. **discover** by what you need - never guess an endpoint id.\n\
-2. **inspect** the chosen endpoint - the returned `input_schema` is authoritative.\n\
-3. **run** it. A failed call costs nothing; read the error before retrying.\n\n\
-## If the MCP server is attached\n\n\
-Tools: `discover`, `inspect`, `run`.\n\n\
-```\n\
-discover {{ \"query\": \"stock quote for AAPL\" }}\n\
-inspect  {{ \"endpoint\": \"nasdaq--get_stock_quote\" }}\n\
-run      {{ \"endpoint\": \"nasdaq--get_stock_quote\", \"input\": {{ \"symbol\": \"AAPL\" }} }}\n\
-```\n\n\
-## If you only have a shell\n\n\
-```bash\n\
-curl -s -X POST {origin}/v1/discover -H 'content-type: application/json' -d '{{\"query\":\"stock quote\"}}'\n\
-curl -s -X POST {origin}/v1/inspect -H 'content-type: application/json' -d '{{\"endpoint\":\"nasdaq--get_stock_quote\"}}'\n\
-curl -s -X POST {origin}/v1/run -H 'content-type: application/json' -d '{{\"endpoint\":\"nasdaq--get_stock_quote\",\"input\":{{\"symbol\":\"AAPL\"}}}}'\n\
-```\n\n\
-`run` answers `{{run_id, status, endpoint, output, …}}` or `{{error:{{code,message}}}}`.\n\
-`invalid_input` comes with `details.issues`. Filter discovery with `provider` when you\n\
-already know the source.\n\n\
-## Providers\n\n\
-{table}",
-        table = provider_table(reg),
-        description = SKILL_DESCRIPTION,
-    )
+    let free = reg.endpoints.iter().filter(|e| e.is_free()).count();
+    let (hosted, hosted_providers) = hosted_stats(reg);
+    let mut out = String::new();
+    let _ = writeln!(out, "---");
+    let _ = writeln!(out, "name: openoid");
+    let _ = writeln!(out, "description: {SKILL_DESCRIPTION}");
+    let _ = writeln!(out, "license: MIT");
+    let _ = writeln!(
+        out,
+        "compatibility: Needs HTTPS access to {origin}. REST works from any shell with curl; MCP is Streamable HTTP at {origin}/mcp."
+    );
+    let _ = writeln!(out, "---");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "# Openoid");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "Call these instead of writing a scraper or signing up for a vendor. {endpoints} tools from {providers} providers behind one origin: {hosted} hosted free tools from {hosted_providers} providers plus a connector catalog that includes BYOK paid APIs. Every id is `<provider>--<operation>`."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## Flow (always in this order)");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "1. **discover** by what you need - never guess an endpoint id."
+    );
+    let _ = writeln!(
+        out,
+        "2. **inspect** the chosen endpoint - the returned `input_schema` is authoritative."
+    );
+    let _ = writeln!(
+        out,
+        "3. **run** it. A failed call costs nothing; read the error before retrying."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## If the MCP server is attached");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "Tools: `discover`, `inspect`, `run`, over Streamable HTTP at `POST {origin}/mcp`."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "```");
+    let _ = writeln!(out, "discover {{ \"query\": \"stock quote for AAPL\" }}");
+    let _ = writeln!(
+        out,
+        "inspect  {{ \"endpoint\": \"nasdaq--get_stock_quote\" }}"
+    );
+    let _ = writeln!(
+        out,
+        "run      {{ \"endpoint\": \"nasdaq--get_stock_quote\", \"input\": {{ \"symbol\": \"AAPL\" }} }}"
+    );
+    let _ = writeln!(out, "```");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## If you only have a shell");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "```bash");
+    let _ = writeln!(
+        out,
+        "curl -s -X POST {origin}/v1/discover -H 'content-type: application/json' -d '{{\"query\":\"stock quote\"}}'"
+    );
+    let _ = writeln!(
+        out,
+        "curl -s -X POST {origin}/v1/inspect -H 'content-type: application/json' -d '{{\"endpoint\":\"nasdaq--get_stock_quote\"}}'"
+    );
+    let _ = writeln!(
+        out,
+        "curl -s -X POST {origin}/v1/run -H 'content-type: application/json' -d '{{\"endpoint\":\"nasdaq--get_stock_quote\",\"input\":{{\"symbol\":\"AAPL\"}}}}'"
+    );
+    let _ = writeln!(out, "```");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "`run` answers `{{run_id, status, endpoint, output, …}}` or `{{error:{{code,message,details?}}}}`."
+    );
+    let _ = writeln!(
+        out,
+        "`invalid_input` comes with `details.issues`. Filter discovery with `provider` when you already know the source."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## Keys");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "- Free endpoints ({free} of {endpoints}) are keyless; anonymous calls work."
+    );
+    let _ = writeln!(
+        out,
+        "- Endpoints whose provider needs its own account need a free Openoid key from"
+    );
+    let _ = writeln!(
+        out,
+        "  `POST {KEY_ORIGIN}/v1/keys`, sent as `Authorization: Bearer <api key>`."
+    );
+    let _ = writeln!(
+        out,
+        "- Store your provider account key once at `POST {KEY_ORIGIN}/v1/provider-keys`."
+    );
+    let _ = writeln!(
+        out,
+        "- Errors: 401 `unauthorized` (missing or invalid key), 422 `upstream_error` or"
+    );
+    let _ = writeln!(
+        out,
+        "  `provider_not_configured`, 429 `rate_limited`, 503 `upstream_unavailable`,"
+    );
+    let _ = writeln!(out, "  504 `upstream_timeout`.");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## Providers");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "Do not guess ids: discover by `provider` filter (e.g. `nasdaq`, `carfax`) or list them at"
+    );
+    let _ = writeln!(out, "`GET {origin}/public/v1/providers`.");
+    out
 }
 
 pub fn render_agent_skills_index(reg: &Registry, config: &Config) -> Value {
@@ -163,95 +245,188 @@ pub fn render_llms_txt(reg: &Registry, config: &Config) -> String {
     let providers = reg.providers.len();
     let categories = reg.categories().len();
     let free = reg.endpoints.iter().filter(|e| e.is_free()).count();
-    let mut provider_lines = String::new();
+    let (hosted, hosted_providers) = hosted_stats(reg);
+    let mut out = String::new();
+    let _ = writeln!(out, "# Openoid");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "> {endpoints} data endpoints from {providers} providers behind one origin for agents: discover, inspect and run over REST or MCP. {free} are free and keyless; paid or BYOK endpoints need a free Openoid key."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## What this is");
+    let _ = writeln!(
+        out,
+        "Openoid is a hosted gateway in front of {providers} data providers: {hosted} hosted free tools from {hosted_providers} providers plus a connector catalog that includes BYOK paid APIs. Free endpoints are keyless: no account, no key, no markup. The same catalog answers over REST (`POST /v1/discover`, `/v1/inspect`, `/v1/run`) and over MCP Streamable HTTP at `{origin}/mcp` with three tools: `discover`, `inspect`, `run`. Code is MIT licensed."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## When to use it");
+    let _ = writeln!(
+        out,
+        "Reach for Openoid instead of writing your own scraper or signing up for each provider separately: stock and crypto quotes, financials, insider filings, weather, air quality, jobs, company data, vehicle listings, Web3 jobs, the YC directory, LLM benchmarks and the connector catalog. The catalog is browsable without a key (`GET {origin}/public/v1/endpoints`) and a failed call costs nothing."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## Use it now");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "Discover by need:");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "```bash");
+    let _ = writeln!(
+        out,
+        "curl -s -X POST {origin}/v1/discover -H 'content-type: application/json' \\"
+    );
+    let _ = writeln!(
+        out,
+        "  -d '{{\"query\":\"stock quote\",\"provider\":\"nasdaq\",\"limit\":5}}'"
+    );
+    let _ = writeln!(out, "```");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "Inspect the chosen endpoint (the returned `input_schema` is authoritative):"
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "```bash");
+    let _ = writeln!(
+        out,
+        "curl -s -X POST {origin}/v1/inspect -H 'content-type: application/json' \\"
+    );
+    let _ = writeln!(out, "  -d '{{\"endpoint\":\"nasdaq--get_stock_quote\"}}'");
+    let _ = writeln!(out, "```");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "Run it:");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "```bash");
+    let _ = writeln!(
+        out,
+        "curl -s -X POST {origin}/v1/run -H 'content-type: application/json' \\"
+    );
+    let _ = writeln!(
+        out,
+        "  -d '{{\"endpoint\":\"nasdaq--get_stock_quote\",\"input\":{{\"symbol\":\"AAPL\"}}}}'"
+    );
+    let _ = writeln!(out, "```");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "MCP is Streamable HTTP (stateless) at `{origin}/mcp`, with tools `discover`, `inspect`, `run`:"
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "```json");
+    let _ = writeln!(
+        out,
+        "{{ \"mcpServers\": {{ \"openoid\": {{ \"type\": \"http\", \"url\": \"{origin}/mcp\" }} }} }}"
+    );
+    let _ = writeln!(out, "```");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "Install the agent skill:");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "```bash");
+    let _ = writeln!(
+        out,
+        "mkdir -p ~/.claude/skills/openoid && curl -fsS {origin}/SKILL.md -o ~/.claude/skills/openoid/SKILL.md"
+    );
+    let _ = writeln!(out, "```");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## Keys");
+    let _ = writeln!(
+        out,
+        "- Free endpoints ({free} of {endpoints}) are keyless; anonymous calls work."
+    );
+    let _ = writeln!(
+        out,
+        "- Paid or BYOK endpoints need a free Openoid key from `POST {KEY_ORIGIN}/v1/keys`, sent as `Authorization: Bearer <api key>`."
+    );
+    let _ = writeln!(
+        out,
+        "- The provider's own account key goes in `POST {KEY_ORIGIN}/v1/provider-keys`."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## Catalog");
+    let _ = writeln!(
+        out,
+        "- {endpoints} endpoints, {providers} providers, {categories} categories, {free} free to run."
+    );
+    let _ = writeln!(
+        out,
+        "- Browse: {origin}/public/v1/endpoints   Search: `?q=<term>`   One entry: `/public/v1/endpoints/<id>`"
+    );
+    let _ = writeln!(out, "- Counts: {origin}/public/v1/stats");
+    let _ = writeln!(out, "- Providers:");
     for provider in &reg.providers {
-        provider_lines.push_str(&format!(
-            "  - `{}` ({} tools): {}\n",
+        let _ = writeln!(
+            out,
+            "  - `{}` ({} tools): {}",
             provider.id,
             provider_count(reg, &provider.id),
             one_line(&provider.description, DEFAULT_PREVIEW_CHARS)
-        ));
+        );
     }
-    format!(
-        "# Openoid\n\n\
-> {endpoints} free, keyless data endpoints from {providers} providers, hosted behind one origin \
-for agents: discover, inspect and run over REST or MCP.\n\n\
-## What this is\n\
-Openoid is a hosted gateway in front of {providers} free data providers. Every endpoint is keyless \
-and free to call: no account, no key, no markup. The same catalog answers over REST \
-(`POST /v1/discover`, `/v1/inspect`, `/v1/run`) and over MCP Streamable HTTP at `{origin}/mcp` \
-with three tools: `discover`, `inspect`, `run`. Code is MIT licensed.\n\n\
-## When to use it\n\
-Reach for Openoid instead of writing your own scraper or signing up for each provider separately: \
-stock and crypto quotes, financials, insider filings, weather, air quality, jobs, company data, \
-vehicle listings, Web3 jobs, the YC directory and LLM benchmarks. The catalog is browsable without \
-a key (`GET {origin}/public/v1/endpoints`) and a failed call costs nothing.\n\n\
-## Use it now\n\n\
-Discover by need:\n\n\
-```bash\n\
-curl -s -X POST {origin}/v1/discover -H 'content-type: application/json' \\\n\
-  -d '{{\"query\":\"stock quote\",\"provider\":\"nasdaq\",\"limit\":5}}'\n\
-```\n\n\
-Inspect the chosen endpoint (the returned `input_schema` is authoritative):\n\n\
-```bash\n\
-curl -s -X POST {origin}/v1/inspect -H 'content-type: application/json' \\\n\
-  -d '{{\"endpoint\":\"nasdaq--get_stock_quote\"}}'\n\
-```\n\n\
-Run it:\n\n\
-```bash\n\
-curl -s -X POST {origin}/v1/run -H 'content-type: application/json' \\\n\
-  -d '{{\"endpoint\":\"nasdaq--get_stock_quote\",\"input\":{{\"symbol\":\"AAPL\"}}}}'\n\
-```\n\n\
-MCP is Streamable HTTP (stateless) at `{origin}/mcp`, with tools `discover`, `inspect`, `run`:\n\n\
-```json\n\
-{{ \"mcpServers\": {{ \"openoid\": {{ \"type\": \"http\", \"url\": \"{origin}/mcp\" }} }} }}\n\
-```\n\n\
-Install the agent skill:\n\n\
-```bash\n\
-mkdir -p ~/.claude/skills/openoid && curl -fsS {origin}/SKILL.md -o ~/.claude/skills/openoid/SKILL.md\n\
-```\n\n\
-## Catalog\n\
-- {endpoints} endpoints, {providers} providers, {categories} categories, {free} free to run.\n\
-- Browse: {origin}/public/v1/endpoints   Search: `?q=<term>`   One entry: `/public/v1/endpoints/<id>`\n\
-- Counts: {origin}/public/v1/stats\n\
-- Providers:\n{provider_lines}\n\
-## Links\n\
-- OpenAPI: {origin}/openapi.json\n\
-- Skill for agents: {origin}/SKILL.md\n\
-- llms.txt: {origin}/llms.txt\n\
-- Everything in one file: {origin}/llms-full.txt\n\n\
-## Limits\n\
-- Runs are synchronous and bounded by the gateway timeout ({timeout_s} s default): no streaming, no async jobs.\n\
-- Rate limits: {rate} req/min per IP with a burst of {burst}.\n\
-- Requests and inputs are stateless: the gateway keeps no run log and no session state.\n\
-- Every endpoint id is `<provider>--<operation>`; raw repo ids are accepted as aliases.\n",
-        timeout_s = config.upstream.request_timeout.as_secs(),
-        rate = config.limits.rate_limit_per_min,
-        burst = config.limits.rate_limit_burst,
-    )
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## Links");
+    let _ = writeln!(out, "- OpenAPI: {origin}/openapi.json");
+    let _ = writeln!(out, "- Skill for agents: {origin}/SKILL.md");
+    let _ = writeln!(out, "- llms.txt: {origin}/llms.txt");
+    let _ = writeln!(out, "- Everything in one file: {origin}/llms-full.txt");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "## Limits");
+    let _ = writeln!(
+        out,
+        "- Runs are synchronous and bounded by the gateway timeout ({} s default): no streaming, no async jobs.",
+        config.upstream.request_timeout.as_secs()
+    );
+    let _ = writeln!(
+        out,
+        "- Rate limits: {} req/min per IP with a burst of {}.",
+        config.limits.rate_limit_per_min, config.limits.rate_limit_burst
+    );
+    let _ = writeln!(
+        out,
+        "- The gateway keeps no run history and no session state."
+    );
+    let _ = writeln!(
+        out,
+        "- Every endpoint id is `<provider>--<operation>`; hosted raw repo ids are accepted as aliases."
+    );
+    out
 }
 
 fn faq(reg: &Registry, config: &Config) -> String {
     let origin = &config.server.public_origin;
-    let endpoints = reg.endpoints.len();
-    format!(
-        "## FAQ\n\n\
-**Do I need an API key?** No. All {endpoints} endpoints are keyless and free. Any `Authorization` or \
-`X-API-Key` header is ignored.\n\n\
-**Which endpoint id do I use?** Canonical ids are `<provider>--<operation>`. `discover` returns them \
-and `inspect`/`run` also accept the original repo id as an alias.\n\n\
-**Why is there no runs tool?** The gateway is stateless: `run` returns a `run_id` but keeps no \
-per-caller run history. Every run envelope carries `elapsed_ms` and the backend payload under \
-`output`.\n\n\
-**What does a failure look like?** `invalid_input` (400) means the input does not match the schema \
-from `inspect`; backend handler errors come back as 422 with the backend code, 429 when rate limited, \
-503 when the backend is unavailable, 504 on timeout and 502 for a bad backend response. A failed call \
-costs nothing.\n\n\
-**How do I attach the MCP server?** `claude mcp add --transport http openoid {origin}/mcp`. The \
-transport is stateless Streamable HTTP: `POST /mcp` only, no session header needed.\n\n\
-**How do I install the skill?** `mkdir -p ~/.claude/skills/openoid && curl -fsS {origin}/SKILL.md \
--o ~/.claude/skills/openoid/SKILL.md`.\n"
-    )
+    let free = reg.endpoints.iter().filter(|e| e.is_free()).count();
+    let mut out = String::new();
+    let _ = writeln!(out, "## FAQ");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "**Do I need an API key?** Only for paid or BYOK endpoints. The {free} free endpoints are keyless: send no key (`Authorization` or `X-API-Key`), and a bad key is rejected rather than ignored. Paid endpoints need a free Openoid key from `POST {KEY_ORIGIN}/v1/keys` sent as `Authorization: Bearer <api key>`; a provider that needs its own account also needs your provider key stored at `POST {KEY_ORIGIN}/v1/provider-keys`."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "**Which endpoint id do I use?** Canonical ids are `<provider>--<operation>`. `discover` returns them and `inspect`/`run` also accept a hosted endpoint's original repo id as an alias."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "**Why is there no runs tool?** The gateway is stateless: `run` returns a `run_id` but keeps no per-caller run history. Every run envelope carries `elapsed_ms` and the backend payload under `output`."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "**What does a failure look like?** `invalid_input` (400) means the input does not match the schema from `inspect`; missing or invalid keys are 401 `unauthorized`, connector or backend errors come back as 422 with the code, 429 when rate limited, 503 when the backend or control plane is unavailable, 504 on timeout and 502 for a bad backend response. A failed call costs nothing."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "**How do I attach the MCP server?** `claude mcp add --transport http openoid {origin}/mcp`. The transport is stateless Streamable HTTP: `POST /mcp` only, no session header needed."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "**How do I install the skill?** `mkdir -p ~/.claude/skills/openoid && curl -fsS {origin}/SKILL.md -o ~/.claude/skills/openoid/SKILL.md`."
+    );
+    out
 }
 
 pub fn render_llms_full_txt(reg: &Registry, config: &Config) -> String {
@@ -282,28 +457,15 @@ fn endpoint_schema() -> Value {
     })
 }
 
-fn x_endpoint(ep: &Endpoint) -> Value {
-    json!({
-        "id": ep.id,
-        "provider": ep.provider,
-        "name": ep.name,
-        "description": ep.description,
-        "category": ep.category,
-        "tags": ep.tags,
-        "price_micros": ep.price_micros,
-        "input_schema": ep.input_schema,
-    })
-}
-
 pub fn render_openapi(reg: &Registry, config: &Config) -> Value {
     let origin = &config.server.public_origin;
-    let endpoints: Vec<Value> = reg.endpoints.iter().map(x_endpoint).collect();
+    let endpoints = reg.endpoints.len();
     json!({
         "openapi": "3.1.0",
         "info": {
             "title": "Openoid Gateway API",
             "version": env!("CARGO_PKG_VERSION"),
-            "description": "One keyless REST and MCP front door for the 14 free Openoid providers: discover, inspect and run hosted data endpoints. No credentials required; MIT licensed.",
+            "description": format!("One REST and MCP front door for the Openoid catalog ({endpoints} endpoints): discover, inspect and run hosted, native and connector endpoints. Free endpoints are keyless; paid/BYOK endpoints use an Openoid key. POST /v1/discover lists the tools. MIT licensed."),
             "license": { "name": "MIT" },
         },
         "servers": [{ "url": origin }],
@@ -458,7 +620,7 @@ pub fn render_openapi(reg: &Registry, config: &Config) -> Value {
                 "responses": { "200": { "description": "application/linkset+json" } }
             } }
         },
-        "x-endpoints": endpoints,
+        "x-endpoint-count": endpoints,
     })
 }
 
