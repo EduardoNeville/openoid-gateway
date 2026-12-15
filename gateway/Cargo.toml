@@ -20,7 +20,7 @@ sha2 = "0.11"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "net", "sync", "fs"] }
 toml = "1.2"
 tower = { version = "0.5", features = ["limit", "timeout"] }
-tower-http = { version = "0.7", default-features = false, features = ["trace", "request-id", "timeout"] }
+tower-http = { version = "0.7", default-features = false, features = ["trace", "request-id", "timeout", "cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 

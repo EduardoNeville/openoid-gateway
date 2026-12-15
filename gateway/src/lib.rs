@@ -17,10 +17,11 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::http::StatusCode;
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware;
 use axum::routing::{get, post};
 use tower::limit::ConcurrencyLimitLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
@@ -147,9 +148,28 @@ impl AppState {
     }
 }
 
+fn cors_layer(cors_origins: &[String]) -> CorsLayer {
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(
+            cors_origins
+                .iter()
+                .filter_map(|origin| HeaderValue::from_str(origin).ok()),
+        ))
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            HeaderName::from_static("x-api-key"),
+            HeaderName::from_static("idempotency-key"),
+            header::ACCEPT,
+        ])
+        .max_age(Duration::from_secs(600))
+}
+
 pub fn app(state: Arc<AppState>) -> Router {
     let max_body_bytes = state.config.limits.max_body_bytes;
     let request_timeout = state.config.upstream.request_timeout + Duration::from_secs(5);
+    let cors = cors_layer(&state.config.server.cors_origins);
     Router::new()
         .route("/health", get(rest::health))
         .route("/v1/discover", post(rest::discover))
@@ -183,6 +203,7 @@ pub fn app(state: Arc<AppState>) -> Router {
             request_timeout,
         ))
         .layer(ConcurrencyLimitLayer::new(GLOBAL_CONCURRENCY_LIMIT))
+        .layer(cors)
         .layer(PropagateRequestIdLayer::x_request_id())
         .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
         .layer(TraceLayer::new_for_http())

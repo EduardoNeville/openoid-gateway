@@ -3,6 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use axum::http::HeaderValue;
 use serde::{Deserialize, Deserializer};
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Default)]
@@ -22,6 +23,8 @@ pub struct Config {
 pub struct ServerConfig {
     pub bind: String,
     pub public_origin: String,
+    /// Exact browser origins allowed by CORS (the website's playground).
+    pub cors_origins: Vec<String>,
 }
 
 impl Default for ServerConfig {
@@ -29,6 +32,7 @@ impl Default for ServerConfig {
         Self {
             bind: "0.0.0.0:8892".into(),
             public_origin: "https://gateway.openoid.eduardoneville.com".into(),
+            cors_origins: Vec::new(),
         }
     }
 }
@@ -173,6 +177,22 @@ impl Config {
         if self.server.public_origin.ends_with('/') {
             bail!("server.public_origin must not have a trailing slash");
         }
+        for origin in &self.server.cors_origins {
+            let parsed = reqwest::Url::parse(origin)
+                .with_context(|| format!("invalid server.cors_origins entry {origin:?}"))?;
+            if !matches!(parsed.scheme(), "http" | "https")
+                || parsed.host().is_none()
+                || origin.ends_with('/')
+                || parsed.path() != "/"
+                || parsed.query().is_some()
+                || parsed.fragment().is_some()
+            {
+                bail!("server.cors_origins entries must be bare http(s) origins, got {origin:?}");
+            }
+            HeaderValue::from_str(origin).with_context(|| {
+                format!("server.cors_origins entry {origin:?} is not a header value")
+            })?;
+        }
         if self.registry.path.trim().is_empty() {
             bail!("registry.path must not be empty");
         }
@@ -292,6 +312,7 @@ mod tests {
 [server]
 bind = "0.0.0.0:8892"
 public_origin = "https://gateway.openoid.eduardoneville.com"
+cors_origins = ["https://openoid.eduardoneville.com"]
 
 [registry]
 path = "/etc/openoid/registry.json"
@@ -327,6 +348,10 @@ catalog_refresh = "30s"
     fn parses_full_config() {
         let cfg: Config = toml::from_str(SAMPLE).unwrap();
         assert_eq!(cfg.server.bind, "0.0.0.0:8892");
+        assert_eq!(
+            cfg.server.cors_origins,
+            vec!["https://openoid.eduardoneville.com".to_string()]
+        );
         assert_eq!(cfg.registry.probe_interval, Duration::from_secs(15));
         assert_eq!(cfg.upstream.connect_timeout, Duration::from_secs(1));
         assert_eq!(cfg.upstream.request_timeout, Duration::from_secs(25));
@@ -352,6 +377,7 @@ catalog_refresh = "30s"
     fn missing_sections_use_defaults() {
         let cfg: Config = toml::from_str("[server]\nbind = \"127.0.0.1:9000\"\n").unwrap();
         assert_eq!(cfg.server.bind, "127.0.0.1:9000");
+        assert!(cfg.server.cors_origins.is_empty());
         assert_eq!(cfg.registry.probe_interval, Duration::from_secs(15));
         assert_eq!(cfg.upstream.request_timeout, Duration::from_secs(25));
         assert_eq!(cfg.breaker.failures_to_open, 5);
@@ -386,6 +412,20 @@ catalog_refresh = "30s"
         let mut cfg = Config::default();
         cfg.server.public_origin = "https://example.com/".into();
         assert!(cfg.validate().is_err());
+
+        for bad in [
+            "*",
+            "https://example.com/",
+            "https://example.com/x",
+            "example.com",
+        ] {
+            let mut cfg = Config::default();
+            cfg.server.cors_origins = vec![bad.into()];
+            assert!(
+                cfg.validate().is_err(),
+                "cors origin {bad:?} should be rejected"
+            );
+        }
 
         let mut cfg = Config::default();
         cfg.upstream.request_timeout = Duration::ZERO;

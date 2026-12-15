@@ -187,7 +187,10 @@ docs still work from the registry, while `/v1/run` answers 503
 
 All routes are JSON with `cache-control: no-store`; every endpoint id accepts
 the canonical form (`nasdaq--get_stock_quote`) or, for hosted endpoints, the
-original repo id as an alias.
+original repo id as an alias. CORS is enabled for the exact origins in
+`[server] cors_origins` (production: `https://openoid.eduardoneville.com`),
+allowing `GET`/`POST`/`OPTIONS` and `content-type`, `authorization`,
+`x-api-key`, `idempotency-key`, `accept`.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8892/v1/discover \

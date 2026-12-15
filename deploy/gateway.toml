@@ -4,6 +4,8 @@
 [server]
 bind = "0.0.0.0:8892"
 public_origin = "https://gateway.openoid.eduardoneville.com"
+# Browser origins allowed to call /v1/* cross-origin (the website playground).
+cors_origins = ["https://openoid.eduardoneville.com"]
 
 [registry]
 path = "/etc/openoid/registry.json"
