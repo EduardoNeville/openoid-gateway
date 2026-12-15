@@ -1,0 +1,42 @@
+[submodule "servers/aaa-gas-prices"]
+	path = servers/aaa-gas-prices
+	url = https://github.com/EduardoNeville/aaa-gas-prices.git
+[submodule "servers/artificial-analysis"]
+	path = servers/artificial-analysis
+	url = https://github.com/EduardoNeville/artificial-analysis.git
+[submodule "servers/carfax"]
+	path = servers/carfax
+	url = https://github.com/EduardoNeville/carfax.git
+[submodule "servers/edmunds"]
+	path = servers/edmunds
+	url = https://github.com/EduardoNeville/edmunds.git
+[submodule "servers/finviz"]
+	path = servers/finviz
+	url = https://github.com/EduardoNeville/finviz.git
+[submodule "servers/idealist"]
+	path = servers/idealist
+	url = https://github.com/EduardoNeville/idealist.git
+[submodule "servers/iqair"]
+	path = servers/iqair
+	url = https://github.com/EduardoNeville/iqair.git
+[submodule "servers/nasdaq"]
+	path = servers/nasdaq
+	url = https://github.com/EduardoNeville/nasdaq.git
+[submodule "servers/secform4"]
+	path = servers/secform4
+	url = https://github.com/EduardoNeville/secform4.git
+[submodule "servers/the-companies-api"]
+	path = servers/the-companies-api
+	url = https://github.com/EduardoNeville/the-companies-api.git
+[submodule "servers/weather-underground"]
+	path = servers/weather-underground
+	url = https://github.com/EduardoNeville/weather-underground.git
+[submodule "servers/web3.career"]
+	path = servers/web3.career
+	url = https://github.com/EduardoNeville/web3.career.git
+[submodule "servers/yahoo-finance"]
+	path = servers/yahoo-finance
+	url = https://github.com/EduardoNeville/yahoo-finance.git
+[submodule "servers/ycombinator"]
+	path = servers/ycombinator
+	url = https://github.com/EduardoNeville/ycombinator.git

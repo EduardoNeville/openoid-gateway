@@ -1,0 +1,20 @@
+# One image for the 14 free stand-in servers (servers/* submodules). The compose
+# file selects which server runs with `command:`. Node built-ins only: no build
+# step, no dependencies.
+FROM node:24-bookworm-slim
+
+ENV NODE_ENV=production \
+    HOST=0.0.0.0 \
+    PORT=8080
+
+WORKDIR /srv
+COPY servers/ /srv/servers/
+
+USER node
+
+EXPOSE 8080
+
+# Every server exposes GET /health. The container's PORT is set above; compose
+# never overrides it, so 8080 is the port the check must hit.
+HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:8080/health').then((r) => { if (!r.ok) process.exit(1); }).catch(() => process.exit(1));"]

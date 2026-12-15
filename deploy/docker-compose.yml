@@ -1,0 +1,73 @@
+name: openoid-gateway
+
+# M0: the 14 free stand-in servers, one shared image, one private network.
+# M1 adds the `gateway` service (Rust, the single MCP + REST front door) on this
+# same project, joined to proxy-net. Only the gateway will be reachable publicly.
+x-server: &server
+  image: ghcr.io/eduardoneville/openoid-servers:${OPENOID_GW_TAG:-latest}
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  mem_limit: 192m
+  cpus: 0.5
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+  networks: [gw-net]
+  environment:
+    HOST: "0.0.0.0"
+    PORT: "8080"
+
+services:
+  aaa-gas-prices:
+    <<: *server
+    command: ["node", "/srv/servers/aaa-gas-prices/server.mjs"]
+  artificial-analysis:
+    <<: *server
+    command: ["node", "/srv/servers/artificial-analysis/server.mjs"]
+  carfax:
+    <<: *server
+    command: ["node", "/srv/servers/carfax/server.mjs"]
+  edmunds:
+    <<: *server
+    command: ["node", "/srv/servers/edmunds/server.mjs"]
+  finviz:
+    <<: *server
+    command: ["node", "/srv/servers/finviz/server.mjs"]
+  idealist:
+    <<: *server
+    command: ["node", "/srv/servers/idealist/server.mjs"]
+  iqair:
+    <<: *server
+    command: ["node", "/srv/servers/iqair/server.mjs"]
+  nasdaq:
+    <<: *server
+    command: ["node", "/srv/servers/nasdaq/server.mjs"]
+  secform4:
+    <<: *server
+    command: ["node", "/srv/servers/secform4/server.mjs"]
+  the-companies-api:
+    <<: *server
+    command: ["node", "/srv/servers/the-companies-api/server.mjs"]
+  weather-underground:
+    <<: *server
+    command: ["node", "/srv/servers/weather-underground/server.mjs"]
+    # Optional pinned TWC key (via a 0640 host env file). Empty -> the server's
+    # page-key fallback path; a rejected key is non-fatal.
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8080"
+      WU_API_KEY: "${WU_API_KEY:-}"
+  web3-career: # DNS label: a dot is not allowed in a service name
+    <<: *server
+    command: ["node", "/srv/servers/web3.career/server.mjs"]
+  yahoo-finance:
+    <<: *server
+    command: ["node", "/srv/servers/yahoo-finance/server.mjs"]
+  ycombinator:
+    <<: *server
+    command: ["node", "/srv/servers/ycombinator/server.mjs"]
+
+networks:
+  gw-net:
+    name: openoid-gw-net
