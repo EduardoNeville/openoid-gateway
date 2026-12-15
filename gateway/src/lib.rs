@@ -114,6 +114,11 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/llms.txt", get(docs::llms_txt))
         .route("/llms-full.txt", get(docs::llms_full_txt))
         .route("/openapi.json", get(docs::openapi))
+        .route(
+            "/.well-known/agent-skills/index.json",
+            get(docs::agent_skills_index),
+        )
+        .route("/.well-known/api-catalog", get(docs::api_catalog))
         .route_service("/mcp", mcp::service(state.clone()))
         .fallback(rest::not_found)
         .method_not_allowed_fallback(rest::method_not_allowed)

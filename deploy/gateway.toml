@@ -23,7 +23,12 @@ open_for = "15s"
 max_body_bytes = 1048576
 rate_limit_per_min = 120
 rate_limit_burst = 40
+# Client-IP headers trusted in order only when the TCP peer is loopback/private
+# (cloudflared -> Traefik -> gateway on the docker network). X-Forwarded-For
+# falls back to its right-most untrusted hop; public peers use the peer itself.
+trust_headers = ["cf-connecting-ip"]
 trust_forwarded_for = true
 
 [mcp]
-public_hosts = ["gateway.openoid.eduardoneville.com"]
+# Public Cloudflare/Traefik host plus the tailnet host; localhost is always allowed.
+public_hosts = ["gateway.openoid.eduardoneville.com", "phalanx.tail281a7a.ts.net"]

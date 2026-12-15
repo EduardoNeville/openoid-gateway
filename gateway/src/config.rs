@@ -95,6 +95,9 @@ pub struct LimitsConfig {
     pub rate_limit_per_min: u32,
     pub rate_limit_burst: u32,
     pub trust_forwarded_for: bool,
+    /// Single-IP client headers trusted in order when the TCP peer is local or
+    /// private (the docker proxy path); `X-Forwarded-For` is handled separately.
+    pub trust_headers: Vec<String>,
 }
 
 impl Default for LimitsConfig {
@@ -104,6 +107,7 @@ impl Default for LimitsConfig {
             rate_limit_per_min: 120,
             rate_limit_burst: 40,
             trust_forwarded_for: true,
+            trust_headers: vec!["cf-connecting-ip".into()],
         }
     }
 }
@@ -177,6 +181,14 @@ impl Config {
         }
         if self.limits.rate_limit_burst == 0 {
             bail!("limits.rate_limit_burst must be at least 1");
+        }
+        if self.limits.trust_headers.iter().any(|name| {
+            name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+        }) {
+            bail!("limits.trust_headers must contain valid header names");
         }
         if self
             .mcp
@@ -262,6 +274,7 @@ max_body_bytes = 1048576
 rate_limit_per_min = 120
 rate_limit_burst = 40
 trust_forwarded_for = true
+trust_headers = ["cf-connecting-ip"]
 
 [mcp]
 public_hosts = ["gateway.openoid.eduardoneville.com"]
@@ -281,6 +294,7 @@ public_hosts = ["gateway.openoid.eduardoneville.com"]
         assert_eq!(cfg.limits.rate_limit_per_min, 120);
         assert_eq!(cfg.limits.rate_limit_burst, 40);
         assert!(cfg.limits.trust_forwarded_for);
+        assert_eq!(cfg.limits.trust_headers, vec!["cf-connecting-ip"]);
         assert_eq!(
             cfg.mcp.public_hosts,
             vec!["gateway.openoid.eduardoneville.com".to_string()]
@@ -296,6 +310,7 @@ public_hosts = ["gateway.openoid.eduardoneville.com"]
         assert_eq!(cfg.upstream.request_timeout, Duration::from_secs(25));
         assert_eq!(cfg.breaker.failures_to_open, 5);
         assert_eq!(cfg.limits.max_body_bytes, 1_048_576);
+        assert_eq!(cfg.limits.trust_headers, vec!["cf-connecting-ip"]);
         assert!(cfg.mcp.public_hosts.is_empty());
         cfg.validate().unwrap();
     }
@@ -334,6 +349,10 @@ public_hosts = ["gateway.openoid.eduardoneville.com"]
 
         let mut cfg = Config::default();
         cfg.mcp.public_hosts = vec!["https://example.com".into()];
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.limits.trust_headers = vec!["bad header".into()];
         assert!(cfg.validate().is_err());
     }
 

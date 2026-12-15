@@ -136,7 +136,14 @@ async fn send(app: &Router, req: Request<Body>) -> (StatusCode, HeaderMap, Value
 }
 
 async fn get_req(app: &Router, uri: &str, xff: Option<&str>) -> (StatusCode, HeaderMap, Value) {
-    let mut builder = Request::builder().method("GET").uri(uri);
+    let mut builder =
+        Request::builder()
+            .method("GET")
+            .uri(uri)
+            .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                [172, 19, 0, 6],
+                40000,
+            ))));
     if let Some(xff) = xff {
         builder = builder.header("x-forwarded-for", xff);
     }
@@ -366,7 +373,7 @@ async fn discover_route() {
     let first = &body["items"][0];
     assert_eq!(first["id"], "nasdaq--get_stock_quote");
     assert_eq!(first["provider"], "nasdaq");
-    assert_eq!(first["score"], 15);
+    assert_eq!(first["score"], 19);
     assert_eq!(first["matched"], json!(["stock", "quote"]));
     assert_eq!(first["free"], true);
     assert_eq!(first["required"], json!(["symbol"]));

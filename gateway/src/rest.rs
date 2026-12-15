@@ -99,7 +99,7 @@ pub async fn rate_limit_middleware(
         .extensions()
         .get::<ConnectInfo<std::net::SocketAddr>>()
         .map(|info| info.0.ip());
-    let key = client_key(req.headers(), peer, state.config.limits.trust_forwarded_for);
+    let key = client_key(req.headers(), peer, &state.config.limits);
     if !state.limiter.check(&key) {
         return axum::response::IntoResponse::into_response(GatewayError::rate_limited());
     }

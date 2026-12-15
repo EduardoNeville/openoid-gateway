@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -5,12 +6,14 @@ use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::AppState;
 use crate::config::Config;
 use crate::registry::{Endpoint, Registry};
 
 const DEFAULT_PREVIEW_CHARS: usize = 82;
+const SKILL_DESCRIPTION: &str = "Free hosted data tools for agents - stock and crypto quotes, financials, weather, air quality, jobs, company data, vehicle listings, Web3, YC directory, LLM benchmarks. Discover and run them over REST or MCP. Use when you need live outside data instead of writing a scraper or signing up for a vendor.";
 
 fn text_response(body: String, content_type: &'static str) -> Response {
     let mut response = Response::new(Body::from(body));
@@ -22,6 +25,28 @@ fn text_response(body: String, content_type: &'static str) -> Response {
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+fn json_doc_response(body: &Value, content_type: &'static str) -> Response {
+    let bytes = serde_json::to_vec(body).unwrap_or_default();
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = StatusCode::OK;
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
 
 /// Collapses whitespace and cuts at a word boundary so provider rows stay one line.
@@ -69,10 +94,7 @@ pub fn render_skill_md(reg: &Registry, config: &Config) -> String {
     format!(
         "---\n\
 name: openoid\n\
-description: Free hosted data tools for agents - stock and crypto quotes, financials, weather, air \
-quality, jobs, company data, vehicle listings, Web3, YC directory, LLM benchmarks. Discover and run \
-them over REST or MCP. Use when you need live outside data instead of writing a scraper or signing \
-up for a vendor.\n\
+description: {description}\n\
 license: MIT\n\
 compatibility: Needs HTTPS access to {origin}. REST works from any shell with curl; MCP is Streamable \
 HTTP at {origin}/mcp. No credentials needed for the {providers} providers.\n\
@@ -103,7 +125,36 @@ already know the source.\n\n\
 ## Providers\n\n\
 {table}",
         table = provider_table(reg),
+        description = SKILL_DESCRIPTION,
     )
+}
+
+pub fn render_agent_skills_index(reg: &Registry, config: &Config) -> Value {
+    let origin = &config.server.public_origin;
+    let skill = render_skill_md(reg, config);
+    json!({
+        "skills": [{
+            "name": "openoid",
+            "description": SKILL_DESCRIPTION,
+            "url": format!("{origin}/SKILL.md"),
+            "sha256": sha256_hex(skill.as_bytes()),
+            "type": "skill",
+        }]
+    })
+}
+
+pub fn render_api_catalog(config: &Config) -> Value {
+    let origin = &config.server.public_origin;
+    json!({
+        "linkset": [{
+            "anchor": format!("{origin}/"),
+            "service-desc": [{ "href": format!("{origin}/openapi.json"), "type": "application/vnd.oai.openapi+json" }],
+            "service-doc": [{ "href": format!("{origin}/SKILL.md"), "type": "text/markdown" }],
+            "describedby": [{ "href": format!("{origin}/llms.txt"), "type": "text/plain" }],
+            "mcp": [{ "href": format!("{origin}/mcp"), "type": "application/json" }],
+            "service-meta": [{ "href": format!("{origin}/.well-known/agent-skills/index.json"), "type": "application/json" }],
+        }]
+    })
 }
 
 pub fn render_llms_txt(reg: &Registry, config: &Config) -> String {
@@ -397,6 +448,14 @@ pub fn render_openapi(reg: &Registry, config: &Config) -> Value {
             "/openapi.json": { "get": {
                 "summary": "This OpenAPI document",
                 "responses": { "200": { "description": "OpenAPI 3.1.0" } }
+            } },
+            "/.well-known/agent-skills/index.json": { "get": {
+                "summary": "Agent Skills index with the SKILL.md sha256",
+                "responses": { "200": { "description": "{skills:[{name,description,url,sha256,type}]}" } }
+            } },
+            "/.well-known/api-catalog": { "get": {
+                "summary": "RFC 9727 linkset for the service",
+                "responses": { "200": { "description": "application/linkset+json" } }
             } }
         },
         "x-endpoints": endpoints,
@@ -425,18 +484,24 @@ pub async fn llms_full_txt(State(state): State<Arc<AppState>>) -> Response {
 }
 
 pub async fn openapi(State(state): State<Arc<AppState>>) -> Response {
-    let body = render_openapi(&state.registry, &state.config);
-    let bytes = serde_json::to_vec(&body).unwrap_or_default();
-    let mut response = Response::new(Body::from(bytes));
-    *response.status_mut() = StatusCode::OK;
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json; charset=utf-8"),
-    );
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+    json_doc_response(
+        &render_openapi(&state.registry, &state.config),
+        "application/json; charset=utf-8",
+    )
+}
+
+pub async fn agent_skills_index(State(state): State<Arc<AppState>>) -> Response {
+    json_doc_response(
+        &render_agent_skills_index(&state.registry, &state.config),
+        "application/json; charset=utf-8",
+    )
+}
+
+pub async fn api_catalog(State(state): State<Arc<AppState>>) -> Response {
+    json_doc_response(
+        &render_api_catalog(&state.config),
+        "application/linkset+json; charset=utf-8",
+    )
 }
 
 #[cfg(test)]
@@ -449,5 +514,13 @@ mod tests {
         let cut = one_line("alpha beta gamma delta", 12);
         assert_eq!(cut, "alpha beta…");
         assert!(cut.chars().count() <= 13);
+    }
+
+    #[test]
+    fn sha256_hex_matches_known_vector() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 }

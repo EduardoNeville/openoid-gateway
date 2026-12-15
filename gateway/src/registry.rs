@@ -31,6 +31,10 @@ pub struct Endpoint {
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
     pub price_micros: i64,
     #[serde(default)]
     pub input_schema: Value,
@@ -232,6 +236,8 @@ impl Registry {
             let desc = norm(&ep.description.to_lowercase());
             let id = norm(&ep.id.to_lowercase());
             let tags = norm(&ep.tags.join(" ").to_lowercase());
+            let keywords = norm(&ep.keywords.join(" ").to_lowercase());
+            let aliases = norm(&ep.aliases.join(" ").to_lowercase());
             let mut score: i64 = 0;
             let mut matched = Vec::new();
             if name.contains(&q) {
@@ -250,6 +256,14 @@ impl Registry {
                     hit = true;
                 }
                 if re.is_match(&tags) {
+                    score += 2;
+                    hit = true;
+                }
+                if re.is_match(&keywords) {
+                    score += 2;
+                    hit = true;
+                }
+                if re.is_match(&aliases) {
                     score += 2;
                     hit = true;
                 }
@@ -470,13 +484,42 @@ mod tests {
         assert!(page.total > 0);
         let top = &reg.endpoints[page.items[0].index];
         assert_eq!(top.id, "nasdaq--get_stock_quote");
-        assert_eq!(page.items[0].score, 15);
+        assert_eq!(page.items[0].score, 19);
         assert_eq!(
             page.items[0].matched,
             vec!["stock".to_string(), "quote".to_string()]
         );
         // Cards carry no schema; ranking counts only small matches.
         assert!(page.items.len() <= 20);
+    }
+
+    #[test]
+    fn discover_keywords_rank_provider_cases() {
+        let reg = fixture();
+        let vin = reg.discover(&DiscoverQuery {
+            query: Some("VIN decode".into()),
+            ..Default::default()
+        });
+        let vin_top = &reg.endpoints[vin.items[0].index];
+        assert!(
+            vin_top.id.starts_with("carfax--"),
+            "VIN decode ranked {} first",
+            vin_top.id
+        );
+
+        let air = reg.discover(&DiscoverQuery {
+            query: Some("air quality".into()),
+            ..Default::default()
+        });
+        let air_top = &reg.endpoints[air.items[0].index];
+        assert!(
+            air_top.id.starts_with("iqair--"),
+            "air quality ranked {} first",
+            air_top.id
+        );
+
+        assert!(!vin_top.keywords.is_empty());
+        assert!(!vin_top.aliases.is_empty());
     }
 
     #[test]
@@ -577,8 +620,15 @@ mod tests {
         // "vin" must match word-bounded only, never inside "giving" or similar words.
         for item in &page.items {
             let ep = &reg.endpoints[item.index];
-            let hay =
-                format!("{} {} {}", ep.name, ep.description, ep.tags.join(" ")).to_lowercase();
+            let hay = format!(
+                "{} {} {} {} {}",
+                ep.name,
+                ep.description,
+                ep.tags.join(" "),
+                ep.keywords.join(" "),
+                ep.aliases.join(" ")
+            )
+            .to_lowercase();
             assert!(hay.contains("vin"), "unexpected hit {}", ep.id);
         }
     }

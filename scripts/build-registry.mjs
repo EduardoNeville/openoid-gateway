@@ -1,6 +1,6 @@
 // Builds registry/registry.json, deploy/servers.json and the Rust test fixture
 // from each server's handler.mjs. Deterministic: sorted, fixed timestamp.
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -42,6 +42,37 @@ const canonicalId = (repoId, providerId) => {
   return `${providerSlug(providerId)}--${operation}`;
 };
 
+const listFromLine = (value) => [
+  ...new Set(
+    value
+      .split(',')
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean),
+  ),
+];
+
+// Reads `- keywords: ...` and `- aliases: ...` from `## Agent metadata`.
+const agentMetadata = (brief) => {
+  const metadata = { keywords: [], aliases: [] };
+  const afterHeading = brief.split(/^##\s+Agent metadata\s*$/m)[1];
+  if (!afterHeading) return metadata;
+  const section = afterHeading.split(/^##\s+/m)[0];
+  for (const key of ['keywords', 'aliases']) {
+    const match = section.match(new RegExp(`^\\s*-\\s*${key}\\s*:\\s*(.*)$`, 'im'));
+    if (match) metadata[key] = listFromLine(match[1]);
+  }
+  return metadata;
+};
+
+const readAgentMetadata = async (dir) => {
+  try {
+    return agentMetadata(await readFile(join(ROOT, 'servers', dir, 'BRIEF.md'), 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return { keywords: [], aliases: [] };
+    throw error;
+  }
+};
+
 const providers = [];
 const endpoints = [];
 const servers = {};
@@ -53,6 +84,7 @@ for (const dir of SERVER_DIRS) {
 
   const providerId = canonicalProvider(PROVIDER.id);
   const backend = backendFor(PROVIDER.id);
+  const metadata = await readAgentMetadata(dir);
   servers[backend] = `http://${backend}:8080`;
   providers.push({
     id: providerId,
@@ -74,6 +106,8 @@ for (const dir of SERVER_DIRS) {
       description: row.description,
       category: row.category,
       tags: row.tags,
+      keywords: metadata.keywords,
+      aliases: metadata.aliases,
       price_micros: row.price_micros,
       input_schema: row.input,
     });

@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
 
+use crate::config::LimitsConfig;
+
 struct Bucket {
     tokens: f64,
     last_refill: Instant,
@@ -81,17 +83,55 @@ impl RateLimiter {
     }
 }
 
-/// First `X-Forwarded-For` hop when configured (Traefik appends), else the peer address.
-pub fn client_key(headers: &HeaderMap, peer: Option<IpAddr>, trust_forwarded_for: bool) -> String {
-    if trust_forwarded_for
-        && let Some(first) = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(',').next())
-            .map(str::trim)
-        && !first.is_empty()
+/// Loopback, RFC 1918 private, link-local and IPv6 ULA: the docker network
+/// (cloudflared -> Traefik -> gateway) and the local host port.
+fn is_trusted_peer(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
+}
+
+/// Right-most `X-Forwarded-For` hop that is not a trusted private proxy.
+fn forwarded_client(headers: &HeaderMap) -> Option<IpAddr> {
+    let mut hops = Vec::new();
+    for value in headers.get_all("x-forwarded-for").iter() {
+        let Ok(text) = value.to_str() else {
+            continue;
+        };
+        for part in text.split(',') {
+            if let Ok(ip) = part.trim().parse::<IpAddr>() {
+                hops.push(ip);
+            }
+        }
+    }
+    hops.iter().rev().find(|ip| !is_trusted_peer(**ip)).copied()
+}
+
+/// Client IP policy. Forwarded headers are only considered when the TCP peer is
+/// loopback/private: `trust_headers` are checked first (`CF-Connecting-IP`
+/// behind Cloudflare), then the right-most untrusted `X-Forwarded-For` hop,
+/// else the peer itself. Values from a public peer, or malformed values, fall
+/// back to the peer; the left-most XFF hop is never trusted on its own.
+pub fn client_key(headers: &HeaderMap, peer: Option<IpAddr>, limits: &LimitsConfig) -> String {
+    if let Some(peer_ip) = peer
+        && is_trusted_peer(peer_ip)
     {
-        return first.to_string();
+        for name in &limits.trust_headers {
+            let header = name.trim().to_ascii_lowercase();
+            if let Some(ip) = headers
+                .get(header.as_str())
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().parse::<IpAddr>().ok())
+            {
+                return ip.to_string();
+            }
+        }
+        if limits.trust_forwarded_for
+            && let Some(ip) = forwarded_client(headers)
+        {
+            return ip.to_string();
+        }
     }
     peer.map(|ip| ip.to_string())
         .unwrap_or_else(|| "unknown".to_string())
@@ -144,17 +184,85 @@ mod tests {
         assert_eq!(limiter.bucket_count(), 2);
     }
 
+    fn policy() -> LimitsConfig {
+        LimitsConfig::default()
+    }
+
     #[test]
-    fn client_key_prefers_first_forwarded_hop_when_trusted() {
+    fn client_key_uses_cf_connecting_ip_from_private_peer() {
+        let mut headers = HeaderMap::new();
+        headers.insert("cf-connecting-ip", HeaderValue::from_static("203.0.113.5"));
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("198.51.100.7, 172.19.0.6"),
+        );
+        let peer = Some("172.19.0.6".parse::<IpAddr>().unwrap());
+        assert_eq!(client_key(&headers, peer, &policy()), "203.0.113.5");
+    }
+
+    #[test]
+    fn client_key_ignores_spoofed_left_most_forwarded_hop() {
         let mut headers = HeaderMap::new();
         headers.insert(
             "x-forwarded-for",
-            HeaderValue::from_static("203.0.113.5, 10.0.0.1"),
+            HeaderValue::from_static("198.51.100.1, 203.0.113.9, 172.19.0.6"),
         );
-        let peer = Some("10.0.0.9".parse::<IpAddr>().unwrap());
-        assert_eq!(client_key(&headers, peer, true), "203.0.113.5");
-        assert_eq!(client_key(&headers, peer, false), "10.0.0.9");
-        assert_eq!(client_key(&HeaderMap::new(), peer, true), "10.0.0.9");
-        assert_eq!(client_key(&HeaderMap::new(), None, true), "unknown");
+        let peer = Some("172.19.0.6".parse::<IpAddr>().unwrap());
+        assert_eq!(client_key(&headers, peer, &policy()), "203.0.113.9");
+    }
+
+    #[test]
+    fn client_key_uses_peer_for_untrusted_or_direct_peer() {
+        let mut headers = HeaderMap::new();
+        headers.insert("cf-connecting-ip", HeaderValue::from_static("203.0.113.5"));
+        headers.insert("x-forwarded-for", HeaderValue::from_static("198.51.100.1"));
+        let public_peer = Some("198.51.100.20".parse::<IpAddr>().unwrap());
+        assert_eq!(
+            client_key(&headers, public_peer, &policy()),
+            "198.51.100.20"
+        );
+
+        let private_peer = Some("172.19.0.6".parse::<IpAddr>().unwrap());
+        assert_eq!(
+            client_key(&HeaderMap::new(), private_peer, &policy()),
+            "172.19.0.6"
+        );
+        assert_eq!(client_key(&HeaderMap::new(), None, &policy()), "unknown");
+    }
+
+    #[test]
+    fn client_key_falls_back_on_malformed_ip() {
+        let mut headers = HeaderMap::new();
+        headers.insert("cf-connecting-ip", HeaderValue::from_static("not-an-ip"));
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("also-bad, none"),
+        );
+        let peer = Some("172.19.0.6".parse::<IpAddr>().unwrap());
+        assert_eq!(client_key(&headers, peer, &policy()), "172.19.0.6");
+
+        let mut headers = HeaderMap::new();
+        headers.insert("cf-connecting-ip", HeaderValue::from_static("999.1.1.1"));
+        assert_eq!(client_key(&headers, peer, &policy()), "172.19.0.6");
+    }
+
+    #[test]
+    fn client_key_forwarded_for_toggle_and_all_private_hops() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("10.0.0.5, 172.19.0.6"),
+        );
+        let peer = Some("172.19.0.6".parse::<IpAddr>().unwrap());
+        assert_eq!(client_key(&headers, peer, &policy()), "172.19.0.6");
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.9, 10.0.0.1"),
+        );
+        let mut limits = policy();
+        limits.trust_forwarded_for = false;
+        assert_eq!(client_key(&headers, peer, &limits), "172.19.0.6");
     }
 }
