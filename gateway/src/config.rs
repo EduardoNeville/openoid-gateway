@@ -13,6 +13,7 @@ pub struct Config {
     pub registry: RegistryConfig,
     pub upstream: UpstreamConfig,
     pub breaker: BreakerConfig,
+    pub connector: ConnectorConfig,
     pub limits: LimitsConfig,
     pub mcp: McpConfig,
     pub control: ControlConfig,
@@ -87,6 +88,25 @@ pub struct BreakerConfig {
 impl Default for BreakerConfig {
     fn default() -> Self {
         Self {
+            failures_to_open: 5,
+            open_for: Duration::from_secs(15),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ConnectorConfig {
+    pub max_inflight_per_provider: usize,
+    pub failures_to_open: u32,
+    #[serde(deserialize_with = "deserialize_duration")]
+    pub open_for: Duration,
+}
+
+impl Default for ConnectorConfig {
+    fn default() -> Self {
+        Self {
+            max_inflight_per_provider: 4,
             failures_to_open: 5,
             open_for: Duration::from_secs(15),
         }
@@ -217,6 +237,15 @@ impl Config {
         if self.breaker.open_for.is_zero() {
             bail!("breaker.open_for must be greater than zero");
         }
+        if self.connector.max_inflight_per_provider == 0 {
+            bail!("connector.max_inflight_per_provider must be at least 1");
+        }
+        if self.connector.failures_to_open == 0 {
+            bail!("connector.failures_to_open must be at least 1");
+        }
+        if self.connector.open_for.is_zero() {
+            bail!("connector.open_for must be greater than zero");
+        }
         if self.limits.max_body_bytes == 0 {
             bail!("limits.max_body_bytes must be greater than zero");
         }
@@ -328,6 +357,11 @@ max_inflight_per_backend = 16
 failures_to_open = 5
 open_for = "15s"
 
+[connector]
+max_inflight_per_provider = 4
+failures_to_open = 5
+open_for = "15s"
+
 [limits]
 max_body_bytes = 1048576
 rate_limit_per_min = 120
@@ -358,6 +392,9 @@ catalog_refresh = "30s"
         assert_eq!(cfg.upstream.max_inflight_per_backend, 16);
         assert_eq!(cfg.breaker.failures_to_open, 5);
         assert_eq!(cfg.breaker.open_for, Duration::from_secs(15));
+        assert_eq!(cfg.connector.max_inflight_per_provider, 4);
+        assert_eq!(cfg.connector.failures_to_open, 5);
+        assert_eq!(cfg.connector.open_for, Duration::from_secs(15));
         assert_eq!(cfg.limits.max_body_bytes, 1_048_576);
         assert_eq!(cfg.limits.rate_limit_per_min, 120);
         assert_eq!(cfg.limits.rate_limit_burst, 40);
@@ -381,6 +418,9 @@ catalog_refresh = "30s"
         assert_eq!(cfg.registry.probe_interval, Duration::from_secs(15));
         assert_eq!(cfg.upstream.request_timeout, Duration::from_secs(25));
         assert_eq!(cfg.breaker.failures_to_open, 5);
+        assert_eq!(cfg.connector.max_inflight_per_provider, 4);
+        assert_eq!(cfg.connector.failures_to_open, 5);
+        assert_eq!(cfg.connector.open_for, Duration::from_secs(15));
         assert_eq!(cfg.limits.max_body_bytes, 1_048_576);
         assert_eq!(cfg.limits.trust_headers, vec!["cf-connecting-ip"]);
         assert!(cfg.mcp.public_hosts.is_empty());
@@ -396,7 +436,23 @@ catalog_refresh = "30s"
         assert_eq!(parse_duration("2m").unwrap(), Duration::from_secs(120));
         assert_eq!(parse_duration("1h").unwrap(), Duration::from_secs(3600));
         assert_eq!(parse_duration("7").unwrap(), Duration::from_secs(7));
+        assert!(parse_duration("").is_err());
         assert!(parse_duration("soon").is_err());
+    }
+
+    #[test]
+    fn rejects_empty_connector_config_values() {
+        for config in [
+            "[connector]\nmax_inflight_per_provider = \"\"\n",
+            "[connector]\nfailures_to_open = \"\"\n",
+            "[connector]\nopen_for = \"\"\n",
+            "[connector]\nopen_for = \"soon\"\n",
+        ] {
+            assert!(
+                toml::from_str::<Config>(config).is_err(),
+                "should reject {config:?}"
+            );
+        }
     }
 
     #[test]
@@ -433,6 +489,18 @@ catalog_refresh = "30s"
 
         let mut cfg = Config::default();
         cfg.breaker.failures_to_open = 0;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.connector.max_inflight_per_provider = 0;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.connector.failures_to_open = 0;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.connector.open_for = Duration::ZERO;
         assert!(cfg.validate().is_err());
 
         let mut cfg = Config::default();

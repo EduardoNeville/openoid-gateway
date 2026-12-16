@@ -56,6 +56,24 @@ runtime and refreshed every `control.catalog_refresh` (30 s) with an ETag
   `503 upstream_unavailable` (control plane unavailable) instead of executing
   unaudited runs.
 
+### Connector limits
+
+Connector rows (`Exec::Connector`) get per-provider state keyed lazily by the
+catalog `provider_id` from the merged registry, so providers introduced by the
+Node snapshot are covered without startup enumeration. Keys under `[connector]`:
+
+- `max_inflight_per_provider` (default `4`): in-flight requests per provider.
+  A full provider answers `503 upstream_unavailable` immediately (try-acquire,
+  no queue) instead of consuming global concurrency slots.
+- `failures_to_open` (default `5`): consecutive upstream failures before that
+  provider's breaker opens. Transport errors, upstream timeouts, 5xx and
+  unreadable responses count; 4xx client errors and connector config/validation
+  errors (`provider_not_configured`, `invalid_spec`, `blocked_target`,
+  `dns_failure`) do not.
+- `open_for` (default `"15s"`): how long an open breaker rejects calls with
+  `503 upstream_unavailable` before admitting one half-open probe; a successful
+  probe closes it and a failed probe reopens it. Validation errors stay `422`.
+
 ## Layout
 
 | path | role |

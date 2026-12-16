@@ -5,8 +5,9 @@
 //! (`provider_not_configured`, `invalid_spec`, `timeout`, `upstream_error`,
 //! `blocked_target`, `dns_failure`) and are surfaced as 422 by the gateway.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -16,7 +17,10 @@ use reqwest::header::{
 };
 use reqwest::{Client, Method, Url};
 use serde_json::{Map, Value, json};
+use tokio::sync::Semaphore;
 
+use crate::breaker::{Breaker, BreakerStatus};
+use crate::config::ConnectorConfig;
 use crate::errors::GatewayError;
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -88,21 +92,56 @@ pub struct Connector {
     client: Client,
     timeout: Duration,
     allow_private_for_tests: bool,
+    limits: ConnectorConfig,
+    providers: Mutex<HashMap<String, Arc<ProviderState>>>,
+}
+
+struct ProviderState {
+    semaphore: Semaphore,
+    breaker: Breaker,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Success,
+    Failure,
+    Neutral,
+}
+
+struct SendFailure {
+    error: ConnectorError,
+    outcome: Outcome,
+}
+
+impl From<ConnectorError> for SendFailure {
+    fn from(error: ConnectorError) -> Self {
+        Self {
+            error,
+            outcome: Outcome::Failure,
+        }
+    }
 }
 
 impl Connector {
     /// Production constructor: private and loopback targets are blocked.
-    pub fn new(timeout: Duration) -> anyhow::Result<Self> {
-        Self::with_options(timeout, false)
+    pub fn new(timeout: Duration, limits: ConnectorConfig) -> anyhow::Result<Self> {
+        Self::with_options(timeout, limits, false)
     }
 
     /// Test-only constructor: fake upstreams live on 127.0.0.1. Never set this
     /// from configuration.
-    pub fn with_allow_private_for_tests(timeout: Duration) -> anyhow::Result<Self> {
-        Self::with_options(timeout, true)
+    pub fn with_allow_private_for_tests(
+        timeout: Duration,
+        limits: ConnectorConfig,
+    ) -> anyhow::Result<Self> {
+        Self::with_options(timeout, limits, true)
     }
 
-    fn with_options(timeout: Duration, allow_private_for_tests: bool) -> anyhow::Result<Self> {
+    fn with_options(
+        timeout: Duration,
+        limits: ConnectorConfig,
+        allow_private_for_tests: bool,
+    ) -> anyhow::Result<Self> {
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -111,15 +150,73 @@ impl Connector {
             client,
             timeout,
             allow_private_for_tests,
+            limits,
+            providers: Mutex::new(HashMap::new()),
         })
     }
 
-    pub async fn execute(&self, call: &ConnectorCall<'_>) -> Result<Value, ConnectorError> {
-        let mut plan = build_plan(call)?;
+    /// Lazily creates per-provider state so snapshot providers unknown at
+    /// startup get their own semaphore and breaker.
+    fn provider_state(&self, provider_id: &str) -> Arc<ProviderState> {
+        let mut providers = self.providers.lock().unwrap();
+        providers
+            .entry(provider_id.to_string())
+            .or_insert_with(|| {
+                Arc::new(ProviderState {
+                    semaphore: Semaphore::new(self.limits.max_inflight_per_provider.max(1)),
+                    breaker: Breaker::new(self.limits.failures_to_open, self.limits.open_for),
+                })
+            })
+            .clone()
+    }
+
+    pub async fn execute(&self, call: &ConnectorCall<'_>) -> Result<Value, GatewayError> {
+        // Config and spec validation never touch the upstream: they neither
+        // consume a provider slot nor count toward the breaker.
+        let plan = build_plan(call).map_err(GatewayError::from)?;
+        let state = self.provider_state(call.provider_id);
+        // No queue: a saturated provider makes the caller fall over to 503.
+        let _permit = state.semaphore.try_acquire().map_err(|_| {
+            GatewayError::upstream_unavailable(format!(
+                "provider {} has too many in-flight requests",
+                call.provider_id
+            ))
+        })?;
+        let was_open = state.breaker.status() == BreakerStatus::Open;
+        if !state.breaker.allow() {
+            return Err(GatewayError::upstream_unavailable(format!(
+                "provider {} circuit is open",
+                call.provider_id
+            )));
+        }
+        let result = self.send(plan).await;
+        match &result {
+            Ok(_) => state.breaker.record_success(),
+            Err(failure) => match failure.outcome {
+                Outcome::Success => state.breaker.record_success(),
+                Outcome::Failure => state.breaker.record_failure(),
+                Outcome::Neutral => {
+                    // A half-open probe must always resolve; reopen conservatively
+                    // if a neutral error consumed it.
+                    if was_open {
+                        state.breaker.record_failure();
+                    }
+                }
+            },
+        }
+        result.map_err(|failure| GatewayError::from(failure.error))
+    }
+
+    async fn send(&self, mut plan: RequestPlan) -> Result<Value, SendFailure> {
         let mut current = plan.url.clone();
         let mut hop = 0usize;
         let (response, status) = loop {
-            self.assert_public_url(&current).await?;
+            self.assert_public_url(&current)
+                .await
+                .map_err(|error| SendFailure {
+                    error,
+                    outcome: Outcome::Neutral,
+                })?;
 
             let mut request = self
                 .client
@@ -139,7 +236,8 @@ impl Connector {
                                 self.timeout.as_millis()
                             ),
                             &redact(current.as_str(), plan.secret.as_deref()),
-                        ));
+                        )
+                        .into());
                     }
                     return Err(ConnectorError::with_details(
                         "upstream_error",
@@ -148,7 +246,8 @@ impl Connector {
                             "status": 0,
                             "body": redact(&format!("{err}"), plan.secret.as_deref()),
                         }),
-                    ));
+                    )
+                    .into());
                 }
             };
             let status = response.status();
@@ -171,7 +270,8 @@ impl Connector {
                     "upstream_error",
                     "too many upstream redirects",
                     json!({ "status": status.as_u16(), "body": "" }),
-                ));
+                )
+                .into());
             }
             let next = current.join(&location).map_err(|_| {
                 ConnectorError::with_details(
@@ -213,14 +313,24 @@ impl Connector {
         })?;
 
         if !status.is_success() {
-            return Err(ConnectorError::with_details(
-                "upstream_error",
-                format!("upstream responded {}", status.as_u16()),
-                json!({
-                    "status": status.as_u16(),
-                    "body": head(&text, 500),
-                }),
-            ));
+            // A 4xx proves the provider is reachable, mirroring upstream.rs's
+            // non-5xx handling; 5xx and other unexpected statuses count.
+            let outcome = if status.is_client_error() {
+                Outcome::Success
+            } else {
+                Outcome::Failure
+            };
+            return Err(SendFailure {
+                error: ConnectorError::with_details(
+                    "upstream_error",
+                    format!("upstream responded {}", status.as_u16()),
+                    json!({
+                        "status": status.as_u16(),
+                        "body": head(&text, 500),
+                    }),
+                ),
+                outcome,
+            });
         }
 
         let mut body = Value::String(text.clone());

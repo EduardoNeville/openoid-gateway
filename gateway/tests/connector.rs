@@ -96,6 +96,7 @@ async fn handle(State(state): State<Arc<FakeUpstream>>, req: Request) -> Respons
         "/text" => text_response(StatusCode::OK, "text/plain", "not json at all"),
         "/big" => text_response(StatusCode::OK, "text/plain", "x".repeat(70_000)),
         "/huge" => text_response(StatusCode::OK, "text/plain", "x".repeat(1_200_000)),
+        "/client-error" => text_response(StatusCode::BAD_REQUEST, "text/plain", "bad request"),
         "/fail" => text_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             "text/plain",
@@ -162,9 +163,13 @@ fn input_schema() -> Value {
 }
 
 fn endpoint(id: &str, free: bool, spec: Value) -> Value {
+    endpoint_for("up", id, free, spec)
+}
+
+fn endpoint_for(provider: &str, id: &str, free: bool, spec: Value) -> Value {
     json!({
         "id": id,
-        "provider": "up",
+        "provider": provider,
         "name": id,
         "description": "connector test endpoint",
         "category": "tools",
@@ -180,19 +185,23 @@ fn endpoint(id: &str, free: bool, spec: Value) -> Value {
     })
 }
 
-fn snapshot(base_url: &str, provider_auth: Value, endpoints: Vec<Value>) -> CatalogSnapshot {
+fn provider(id: &str, base_url: &str, auth: Value) -> Value {
+    json!({
+        "id": id,
+        "name": id,
+        "description": "test upstream provider",
+        "url": "https://up.test",
+        "docs_url": null,
+        "base_url": base_url,
+        "auth": auth,
+    })
+}
+
+fn snapshot_with(providers: Vec<Value>, endpoints: Vec<Value>) -> CatalogSnapshot {
     serde_json::from_value(json!({
         "version": "test",
         "generated_at": "2026-12-15T00:00:00.000Z",
-        "providers": [{
-            "id": "up",
-            "name": "Up",
-            "description": "test upstream provider",
-            "url": "https://up.test",
-            "docs_url": null,
-            "base_url": base_url,
-            "auth": provider_auth,
-        }],
+        "providers": providers,
         "endpoints": endpoints,
     }))
     .unwrap()
@@ -217,22 +226,29 @@ struct Harness {
     router: Router,
 }
 
-async fn harness_with(
+async fn harness_custom(
+    provider_ids: &[&str],
     provider_auth: Value,
     endpoints: Vec<Value>,
     timeout: Duration,
     allow_private: bool,
+    tweak: impl FnOnce(&mut Config),
 ) -> Harness {
     let (base_url, upstream) = start_fake_upstream().await;
     let (control_url, control) = common::start_fake_control().await;
-    let merged = hosted_registry().with_snapshot(&snapshot(&base_url, provider_auth, endpoints));
+    let providers = provider_ids
+        .iter()
+        .map(|id| provider(id, &base_url, provider_auth.clone()))
+        .collect();
+    let merged = hosted_registry().with_snapshot(&snapshot_with(providers, endpoints));
     let mut config = Config::default();
     common::configure_control(&mut config, &control_url);
     config.upstream.request_timeout = timeout;
+    tweak(&mut config);
     let connector = if allow_private {
-        Connector::with_allow_private_for_tests(timeout).unwrap()
+        Connector::with_allow_private_for_tests(timeout, config.connector.clone()).unwrap()
     } else {
-        Connector::new(timeout).unwrap()
+        Connector::new(timeout, config.connector.clone()).unwrap()
     };
     let state = AppState::new_with_connector(config, merged, connector).unwrap();
     let router = app(state);
@@ -244,8 +260,35 @@ async fn harness_with(
     }
 }
 
+async fn harness_with(
+    provider_auth: Value,
+    endpoints: Vec<Value>,
+    timeout: Duration,
+    allow_private: bool,
+) -> Harness {
+    harness_custom(
+        &["up"],
+        provider_auth,
+        endpoints,
+        timeout,
+        allow_private,
+        |_| {},
+    )
+    .await
+}
+
 async fn harness(provider_auth: Value, endpoints: Vec<Value>) -> Harness {
     harness_with(provider_auth, endpoints, Duration::from_secs(5), true).await
+}
+
+async fn wait_for_hits(upstream: &FakeUpstream, path: &str, count: usize) {
+    for _ in 0..200 {
+        if upstream.count_for(path) >= count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("timed out waiting for {path} to be hit");
 }
 
 async fn run(
@@ -683,4 +726,228 @@ async fn timeout_maps_to_422_timeout() {
         finishes[0]["error"],
         "timeout: upstream did not answer within 150ms"
     );
+}
+
+#[tokio::test]
+async fn per_provider_breaker_opens_on_5xx_and_transport_failures() {
+    let h = harness_custom(
+        &["up", "bad", "dead", "good"],
+        json!({"in": "none"}),
+        vec![
+            endpoint_for(
+                "bad",
+                "bad--fail",
+                true,
+                json!({"method": "GET", "path": "/fail"}),
+            ),
+            endpoint_for(
+                "dead",
+                "dead--dead",
+                true,
+                json!({
+                    "method": "GET",
+                    "path": "/json",
+                    "base_url": "http://127.0.0.1:1",
+                }),
+            ),
+            endpoint_for(
+                "good",
+                "good--json",
+                true,
+                json!({"method": "GET", "path": "/json"}),
+            ),
+        ],
+        Duration::from_secs(2),
+        true,
+        |c| c.connector.failures_to_open = 2,
+    )
+    .await;
+
+    // 5xx failures open the bad provider's breaker and stop hitting the upstream.
+    for _ in 0..2 {
+        let (status, body) = run(&h.router, "bad--fail", json!({}), &[]).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"]["code"], "upstream_error");
+    }
+    assert_eq!(h.upstream.count_for("/fail"), 2);
+    let (status, body) = run(&h.router, "bad--fail", json!({}), &[]).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"]["code"], "upstream_unavailable");
+    assert_eq!(body["error"]["message"], "provider bad circuit is open");
+    assert_eq!(h.upstream.count_for("/fail"), 2);
+
+    // Transport failures count the same way.
+    for _ in 0..2 {
+        let (status, body) = run(&h.router, "dead--dead", json!({}), &[]).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"]["code"], "upstream_error");
+        assert_eq!(body["error"]["details"]["status"], 0);
+    }
+    let (status, body) = run(&h.router, "dead--dead", json!({}), &[]).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"]["message"], "provider dead circuit is open");
+
+    // Another provider is unaffected.
+    let (status, body) = run(&h.router, "good--json", json!({}), &[]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(h.upstream.count_for("/json"), 1);
+}
+
+#[tokio::test]
+async fn saturated_provider_semaphore_returns_503_immediately() {
+    let h = harness_custom(
+        &["up"],
+        json!({"in": "none"}),
+        vec![
+            endpoint("up--slow", true, json!({"method": "GET", "path": "/slow"})),
+            endpoint("up--json", true, json!({"method": "GET", "path": "/json"})),
+        ],
+        Duration::from_millis(400),
+        true,
+        |c| c.connector.max_inflight_per_provider = 1,
+    )
+    .await;
+
+    let router = h.router.clone();
+    let first = tokio::spawn(async move { run(&router, "up--slow", json!({}), &[]).await });
+    wait_for_hits(&h.upstream, "/slow", 1).await;
+
+    let started = std::time::Instant::now();
+    let (status, body) = run(&h.router, "up--json", json!({}), &[]).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"]["code"], "upstream_unavailable");
+    assert_eq!(
+        body["error"]["message"],
+        "provider up has too many in-flight requests"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(250),
+        "saturated provider should fail fast"
+    );
+    assert_eq!(h.upstream.count_for("/json"), 0);
+
+    let (status, body) = first.await.unwrap();
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"]["code"], "timeout");
+}
+
+#[tokio::test]
+async fn half_open_probe_admits_one_and_success_closes_failure_reopens() {
+    let h = harness_custom(
+        &["up"],
+        json!({"in": "none"}),
+        vec![
+            endpoint("up--fail", true, json!({"method": "GET", "path": "/fail"})),
+            endpoint("up--json", true, json!({"method": "GET", "path": "/json"})),
+            endpoint("up--slow", true, json!({"method": "GET", "path": "/slow"})),
+        ],
+        Duration::from_secs(1),
+        true,
+        |c| {
+            c.connector.failures_to_open = 1;
+            c.connector.open_for = Duration::from_millis(100);
+        },
+    )
+    .await;
+
+    let (status, _) = run(&h.router, "up--fail", json!({}), &[]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, body) = run(&h.router, "up--json", json!({}), &[]).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"]["message"], "provider up circuit is open");
+    assert_eq!(h.upstream.count_for("/json"), 0);
+
+    // After open_for, exactly one half-open probe is admitted.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let router = h.router.clone();
+    let probe = tokio::spawn(async move { run(&router, "up--slow", json!({}), &[]).await });
+    wait_for_hits(&h.upstream, "/slow", 1).await;
+    let (status, body) = run(&h.router, "up--json", json!({}), &[]).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"]["message"], "provider up circuit is open");
+    let (status, body) = probe.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // A successful probe closes the breaker.
+    let (status, body) = run(&h.router, "up--json", json!({}), &[]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(h.upstream.count_for("/json"), 1);
+
+    // A failing probe reopens the breaker.
+    let (status, _) = run(&h.router, "up--fail", json!({}), &[]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let (status, _) = run(&h.router, "up--fail", json!({}), &[]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, body) = run(&h.router, "up--json", json!({}), &[]).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"]["message"], "provider up circuit is open");
+    assert_eq!(h.upstream.count_for("/json"), 1);
+}
+
+#[tokio::test]
+async fn client_errors_and_config_errors_do_not_open_breaker() {
+    let h = harness_custom(
+        &["up"],
+        json!({"in": "none"}),
+        vec![
+            endpoint(
+                "up--client",
+                true,
+                json!({"method": "GET", "path": "/client-error"}),
+            ),
+            endpoint_for(
+                "ghost",
+                "ghost--x",
+                true,
+                json!({"method": "GET", "path": "/json"}),
+            ),
+            endpoint("up--json", true, json!({"method": "GET", "path": "/json"})),
+        ],
+        Duration::from_secs(2),
+        true,
+        |c| c.connector.failures_to_open = 1,
+    )
+    .await;
+
+    for _ in 0..2 {
+        let (status, body) = run(&h.router, "up--client", json!({}), &[]).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"]["code"], "upstream_error");
+        assert_eq!(body["error"]["details"]["status"], 400);
+    }
+    for _ in 0..2 {
+        let (status, body) = run(&h.router, "ghost--x", json!({}), &[]).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"]["code"], "provider_not_configured");
+    }
+    let (status, body) = run(&h.router, "up--json", json!({}), &[]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(h.upstream.count_for("/client-error"), 2);
+}
+
+#[test]
+fn config_validation_rejects_zero_and_empty_connector_limits() {
+    let mut cfg = Config::default();
+    cfg.connector.max_inflight_per_provider = 0;
+    assert!(cfg.validate().is_err());
+
+    let mut cfg = Config::default();
+    cfg.connector.failures_to_open = 0;
+    assert!(cfg.validate().is_err());
+
+    let mut cfg = Config::default();
+    cfg.connector.open_for = Duration::ZERO;
+    assert!(cfg.validate().is_err());
+
+    for raw in [
+        "[connector]\nmax_inflight_per_provider = \"\"\n",
+        "[connector]\nfailures_to_open = \"\"\n",
+        "[connector]\nopen_for = \"\"\n",
+    ] {
+        assert!(
+            toml::from_str::<Config>(raw).is_err(),
+            "should reject {raw:?}"
+        );
+    }
 }
