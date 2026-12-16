@@ -340,7 +340,20 @@ endpoint, one native endpoint, one free connector endpoint, and `/mcp`
   uses only free endpoints and no secrets beyond optional public URL, emits a
   clear failure signal, and is documented. Marked optional.
 
-### 11. P3 — Auth lookup cache (optional)
+### 11. P3 — Auth lookup cache (optional) — DEFERRED
+
+**Decision (2026-12-16): skipped/deferred.** Every keyed request does a Node
+`POST /internal/auth` round-trip, but there is no load evidence that this is a
+bottleneck (the gateway is limited to 128 global in-flight requests and 120
+requests/min/client IP, and Node's lookup is a single indexed SQLite query on
+the same private network). A cache would also introduce revocation semantics
+that currently come for free (each request re-validates the key and keeps the
+fail-closed 503 when Node is down). Revisit with metrics/load evidence, e.g. if
+keyed traffic makes `/internal/auth` latency a significant share of run
+latency or if Node auth QPS exceeds its capacity: implement a bounded positive
+TTL cache (no unbounded negative caching; invalid keys still hit Node), pick a
+short TTL (e.g. 30-60 s) and document that revocation is delayed by at most the
+TTL, and preserve fail-closed 503 on control outage.
 
 Every keyed request does a Node `POST /internal/auth` round-trip. If keyed
 traffic grows, add a short-lived cache with explicit revocation semantics.
