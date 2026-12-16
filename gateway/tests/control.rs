@@ -315,7 +315,7 @@ async fn paid_connector_requires_key_and_auths_before_execution() {
     assert_eq!(body["error"]["code"], "unauthorized");
     assert_eq!(
         body["error"]["message"],
-        "send Authorization: Bearer <api key>; free tools need no key, mint one at https://openoid.eduardoneville.com"
+        "send Authorization: Bearer <api key>; free tools need no key, mint one at https://openoid.dev"
     );
     assert!(h.control.claims().is_empty());
     assert_eq!(h.fake.total_hits(), 0);

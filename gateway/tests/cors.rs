@@ -9,7 +9,7 @@ use openoid_gateway::registry::Registry;
 use openoid_gateway::{AppState, app};
 
 const REGISTRY_JSON: &str = include_str!("fixtures/registry.json");
-const SITE_ORIGIN: &str = "https://openoid.eduardoneville.com";
+const SITE_ORIGIN: &str = "https://openoid.dev";
 
 fn router(cors_origins: &[&str]) -> Router {
     let value: Value = serde_json::from_str(REGISTRY_JSON).unwrap();

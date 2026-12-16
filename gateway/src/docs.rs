@@ -14,7 +14,7 @@ use crate::registry::{Exec, Registry};
 
 const DEFAULT_PREVIEW_CHARS: usize = 82;
 /// The Node website origin: key minting and provider-key storage live there.
-const KEY_ORIGIN: &str = "https://openoid.eduardoneville.com";
+const KEY_ORIGIN: &str = "https://openoid.dev";
 const SKILL_DESCRIPTION: &str = "Free hosted data tools for agents - stock and crypto quotes, financials, weather, air quality, jobs, company data, vehicle listings, Web3, YC directory, LLM benchmarks. Discover and run them over REST or MCP. Use when you need live outside data instead of writing a scraper or signing up for a vendor.";
 
 fn text_response(body: String, content_type: &'static str) -> Response {

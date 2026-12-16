@@ -11,14 +11,14 @@ with control-plane auth, billing/audit and idempotency.
 
 Two origins, two services:
 
-- **Gateway** (`gateway.openoid.eduardoneville.com`, this repo, Rust): public data
+- **Gateway** (`gateway.openoid.dev`, this repo, Rust): public data
   plane. `POST /v1/discover`, `/v1/inspect`, `/v1/run`, the `/public/v1/*`
   catalog views, stateless MCP Streamable HTTP at `/mcp` (three tools:
   `discover`, `inspect`, `run`) and the generated docs (`/SKILL.md`,
   `/llms.txt`, `/llms-full.txt`, `/openapi.json`, `/.well-known/*`). It also
   serves `GET /registry.json` — the raw hosted 122-endpoint registry, public and
   `cache-control: no-store` — which Node polls every 60 s.
-- **Node Openoid** (`openoid.eduardoneville.com`, separate repo, `http://openoid:8890`
+- **Node Openoid** (`openoid.dev`, separate repo, `http://openoid:8890`
   on `proxy-net`): control plane and website. It owns accounts, API keys, the
   live catalog at `GET /internal/catalog`, idempotent run booking
   (`POST /internal/runs/claim` / `runs/finish`), BYOK provider keys, and the key
@@ -42,9 +42,9 @@ runtime and refreshed every `control.catalog_refresh` (30 s) with an ETag
 - Free endpoints (`free: true`) need no key: anonymous calls are booked to the
   anonymous account.
 - Paid or BYOK endpoints need an Openoid API key (`POST
-  https://openoid.eduardoneville.com/v1/keys`) sent as `Authorization: Bearer
+  https://openoid.dev/v1/keys`) sent as `Authorization: Bearer
   <key>` or `X-API-Key: <key>`. A provider's own account key is stored once at
-  `POST https://openoid.eduardoneville.com/v1/provider-keys` and fetched per
+  `POST https://openoid.dev/v1/provider-keys` and fetched per
   run; a set env var (e.g. `ACME_API_KEY`) takes precedence.
 - Every run is claimed before execution and finished with its output or
   `code: message` error afterwards. `Idempotency-Key` (or body
@@ -65,7 +65,7 @@ runtime and refreshed every `control.catalog_refresh` (30 s) with an ETag
 | `deploy/Dockerfile.gateway` | the gateway image: multi-stage `rust:1-slim` build, `debian:trixie-slim` runtime, CA certs copied from the builder, non-root uid 10001, `--healthcheck` |
 | `deploy/gateway.toml` | the production config baked into the image at `/etc/openoid/gateway.toml` (keys match `gateway/src/config.rs`, including `[control]`) |
 | `deploy/servers.json` | backend name -> `http://<compose-service>:8080` (15 entries incl. `openoid-native`) |
-| `deploy/docker-compose.yml` | 16 services: 14 backends + `openoid-native` on the private `openoid-gw-net` (192m/0.5 cpu each) plus `gateway` on `openoid-gw-net` + `proxy-net` (256m/1.0 cpu, `127.0.0.1:8892:8892`, Traefik labels for `gateway.openoid.eduardoneville.com`) |
+| `deploy/docker-compose.yml` | 16 services: 14 backends + `openoid-native` on the private `openoid-gw-net` (192m/0.5 cpu each) plus `gateway` on `openoid-gw-net` + `proxy-net` (256m/1.0 cpu, `127.0.0.1:8892:8892`, Traefik labels for `gateway.openoid.dev`) |
 
 The 14 hosted servers (122 endpoints): aaa-gas-prices 13, artificial-analysis 9,
 carfax 11, edmunds 3, finviz 5, idealist 9, iqair 4, nasdaq 20, secform4 11,
@@ -130,7 +130,7 @@ a 503 `upstream_unavailable` on `/v1/run`, not a failed gateway start; if Node
 is unreachable at boot the gateway warns and serves the hosted-only catalog
 until the first successful refresh. It publishes only `127.0.0.1:8892` on the
 host (host curl / `tailscale serve`); Traefik routes
-`gateway.openoid.eduardoneville.com` over `proxy-net`.
+`gateway.openoid.dev` over `proxy-net`.
 
 ## Run the gateway locally
 
@@ -150,7 +150,7 @@ catalog and `/v1/run` answers 503 `upstream_unavailable`), then start it:
 # /tmp/gateway.toml — omitted sections keep the defaults in src/config.rs
 [server]
 bind = "127.0.0.1:8892"
-public_origin = "https://gateway.openoid.eduardoneville.com"
+public_origin = "https://gateway.openoid.dev"
 
 [registry]
 path = "/path/to/openoid-gateway/registry/registry.json"
@@ -162,7 +162,7 @@ request_timeout = "2s"
 catalog_refresh = "30s"
 
 [mcp]
-public_hosts = ["gateway.openoid.eduardoneville.com"]
+public_hosts = ["gateway.openoid.dev"]
 
 [limits]
 # loopback bind + local Node for testing: relax rate-limit trust as needed
@@ -188,7 +188,7 @@ docs still work from the registry, while `/v1/run` answers 503
 All routes are JSON with `cache-control: no-store`; every endpoint id accepts
 the canonical form (`nasdaq--get_stock_quote`) or, for hosted endpoints, the
 original repo id as an alias. CORS is enabled for the exact origins in
-`[server] cors_origins` (production: `https://openoid.eduardoneville.com`),
+`[server] cors_origins` (production: `https://openoid.dev`),
 allowing `GET`/`POST`/`OPTIONS` and `content-type`, `authorization`,
 `x-api-key`, `idempotency-key`, `accept`.
 
@@ -232,7 +232,7 @@ run history (Node holds the audit log).
 
 The `Host` header must be in `[mcp] public_hosts` or `localhost`, `127.0.0.1`,
 `::1` (anything else is 403); `deploy/gateway.toml` allows both
-`gateway.openoid.eduardoneville.com` and the tailnet host
+`gateway.openoid.dev` and the tailnet host
 `phalanx.tail281a7a.ts.net`. Requests need `content-type: application/json` and
 `accept: application/json, text/event-stream`; send
 `MCP-Protocol-Version: 2025-06-18` (supported: `2025-06-18`, `2025-03-26`).
@@ -252,13 +252,13 @@ curl -s -X POST http://127.0.0.1:8892/mcp \
 Attach it from an MCP client:
 
 ```bash
-claude mcp add --transport http openoid https://gateway.openoid.eduardoneville.com/mcp
+claude mcp add --transport http openoid https://gateway.openoid.dev/mcp
 ```
 
 Or in a project `.mcp.json` (or `.claude.json`):
 
 ```json
-{ "mcpServers": { "openoid": { "type": "http", "url": "https://gateway.openoid.eduardoneville.com/mcp" } } }
+{ "mcpServers": { "openoid": { "type": "http", "url": "https://gateway.openoid.dev/mcp" } } }
 ```
 
 ## Generated docs
@@ -306,7 +306,7 @@ Both workflows run on the self-hosted runner `phalanx-EduardoNeville-openoid-gat
 ### Going public
 
 The gateway service already carries the Traefik labels for
-`gateway.openoid.eduardoneville.com` on `proxy-net` (and `[mcp]
+`gateway.openoid.dev` on `proxy-net` (and `[mcp]
 public_hosts` in `deploy/gateway.toml` lists that hostname and the tailnet
 host `phalanx.tail281a7a.ts.net`). The `cloudflared`
 tunnel is dashboard-managed (`deepblue-tunnel`,
@@ -315,19 +315,19 @@ the Cloudflare dashboard, not by editing a local config:
 
 1. Cloudflare dashboard -> Zero Trust -> Networks -> Tunnels -> `deepblue-tunnel`
    -> Public Hostname -> Add a public hostname:
-   - Subdomain: `gateway` (domain `openoid.eduardoneville.com`)
+   - Subdomain: `gateway` (domain `openoid.dev`)
    - Service: `http://traefik:80`
 2. Create the DNS record for the tunnel:
 
    ```bash
-   cloudflared tunnel route dns 01627bec-9f81-4672-9452-5e748bbdd4c2 gateway.openoid.eduardoneville.com
+   cloudflared tunnel route dns 01627bec-9f81-4672-9452-5e748bbdd4c2 gateway.openoid.dev
    ```
 
 3. Verify:
 
    ```bash
-   curl -fsS https://gateway.openoid.eduardoneville.com/health
-   curl -fsS https://gateway.openoid.eduardoneville.com/SKILL.md | head
+   curl -fsS https://gateway.openoid.dev/health
+   curl -fsS https://gateway.openoid.dev/SKILL.md | head
    ```
 
 ## Secrets
@@ -338,7 +338,7 @@ the Cloudflare dashboard, not by editing a local config:
   gateway). Empty/unset -> control calls fail fast and `/v1/run` answers 503.
 - Provider credentials for connector endpoints: env var named by the catalog
   `auth.env` (e.g. `ACME_API_KEY`, also in the shared env file), or BYOK stored
-  per account at `POST https://openoid.eduardoneville.com/v1/provider-keys`.
+  per account at `POST https://openoid.dev/v1/provider-keys`.
   The executor redacts secrets from URLs and error details.
 - `weather-underground` takes an optional `WU_API_KEY` (falls back to a rotated
   public page key when unset; a rejected key is non-fatal). Pass it through the

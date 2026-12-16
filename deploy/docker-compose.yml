@@ -44,7 +44,7 @@ services:
     networks: [gw-net, proxy-net]
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.openoid-gateway.rule=Host(`gateway.openoid.eduardoneville.com`)"
+      - "traefik.http.routers.openoid-gateway.rule=Host(`gateway.openoid.dev`)"
       - "traefik.http.routers.openoid-gateway.entrypoints=web"
       - "traefik.http.services.openoid-gateway.loadbalancer.server.port=8892"
       - "traefik.docker.network=proxy-net"

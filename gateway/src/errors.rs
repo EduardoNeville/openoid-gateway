@@ -68,7 +68,7 @@ impl GatewayError {
 
     pub fn api_key_required() -> Self {
         Self::unauthorized(
-            "send Authorization: Bearer <api key>; free tools need no key, mint one at https://openoid.eduardoneville.com",
+            "send Authorization: Bearer <api key>; free tools need no key, mint one at https://openoid.dev",
         )
     }
 
@@ -249,7 +249,7 @@ mod tests {
         assert_eq!(required.status, StatusCode::UNAUTHORIZED);
         assert_eq!(
             required.message,
-            "send Authorization: Bearer <api key>; free tools need no key, mint one at https://openoid.eduardoneville.com"
+            "send Authorization: Bearer <api key>; free tools need no key, mint one at https://openoid.dev"
         );
     }
 

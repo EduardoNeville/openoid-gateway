@@ -31,7 +31,7 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             bind: "0.0.0.0:8892".into(),
-            public_origin: "https://gateway.openoid.eduardoneville.com".into(),
+            public_origin: "https://gateway.openoid.dev".into(),
             cors_origins: Vec::new(),
         }
     }
@@ -311,8 +311,8 @@ mod tests {
     const SAMPLE: &str = r#"
 [server]
 bind = "0.0.0.0:8892"
-public_origin = "https://gateway.openoid.eduardoneville.com"
-cors_origins = ["https://openoid.eduardoneville.com"]
+public_origin = "https://gateway.openoid.dev"
+cors_origins = ["https://openoid.dev"]
 
 [registry]
 path = "/etc/openoid/registry.json"
@@ -336,7 +336,7 @@ trust_forwarded_for = true
 trust_headers = ["cf-connecting-ip"]
 
 [mcp]
-public_hosts = ["gateway.openoid.eduardoneville.com"]
+public_hosts = ["gateway.openoid.dev"]
 
 [control]
 url = "http://openoid:8890"
@@ -350,7 +350,7 @@ catalog_refresh = "30s"
         assert_eq!(cfg.server.bind, "0.0.0.0:8892");
         assert_eq!(
             cfg.server.cors_origins,
-            vec!["https://openoid.eduardoneville.com".to_string()]
+            vec!["https://openoid.dev".to_string()]
         );
         assert_eq!(cfg.registry.probe_interval, Duration::from_secs(15));
         assert_eq!(cfg.upstream.connect_timeout, Duration::from_secs(1));
@@ -365,7 +365,7 @@ catalog_refresh = "30s"
         assert_eq!(cfg.limits.trust_headers, vec!["cf-connecting-ip"]);
         assert_eq!(
             cfg.mcp.public_hosts,
-            vec!["gateway.openoid.eduardoneville.com".to_string()]
+            vec!["gateway.openoid.dev".to_string()]
         );
         assert_eq!(cfg.control.url, "http://openoid:8890");
         assert_eq!(cfg.control.request_timeout, Duration::from_secs(2));

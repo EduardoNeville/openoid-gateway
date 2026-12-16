@@ -23,7 +23,7 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_BYTES: usize = 1_000_000;
 const MAX_STORE: usize = 64_000;
 const MAX_REDIRECTS: usize = 5;
-const USER_AGENT_VALUE: &str = "OpenoidBot/0.1 (+https://openoid.eduardoneville.com)";
+const USER_AGENT_VALUE: &str = "OpenoidBot/0.1 (+https://openoid.dev)";
 
 static UNRESOLVED_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\{[^}]+\}").expect("valid placeholder regex"));

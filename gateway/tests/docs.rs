@@ -66,14 +66,14 @@ async fn skill_md_is_generated_from_the_live_registry() {
     assert!(body.contains("122 hosted free tools from 14 providers"));
     assert!(body.contains("BYOK"));
     assert!(body.contains("123 of 126"));
-    assert!(body.contains("https://gateway.openoid.eduardoneville.com/v1/discover"));
-    assert!(body.contains("https://gateway.openoid.eduardoneville.com/mcp"));
-    assert!(body.contains("POST https://gateway.openoid.eduardoneville.com/mcp"));
+    assert!(body.contains("https://gateway.openoid.dev/v1/discover"));
+    assert!(body.contains("https://gateway.openoid.dev/mcp"));
+    assert!(body.contains("POST https://gateway.openoid.dev/mcp"));
     assert!(body.contains("`discover`, `inspect`, `run`"));
     assert!(!body.contains("`runs`"));
     // Key and BYOK guidance points at the Node website.
-    assert!(body.contains("POST https://openoid.eduardoneville.com/v1/keys"));
-    assert!(body.contains("POST https://openoid.eduardoneville.com/v1/provider-keys"));
+    assert!(body.contains("POST https://openoid.dev/v1/keys"));
+    assert!(body.contains("POST https://openoid.dev/v1/provider-keys"));
     assert!(body.contains("Authorization: Bearer"));
     assert!(body.contains("provider_not_configured"));
     // No 151-row provider table and no per-endpoint schema in the skill.
@@ -110,8 +110,8 @@ async fn llms_txt_and_full_share_the_docs_shape() {
         "126 endpoints, 16 providers",
         "123 free to run",
         "122 hosted free tools from 14 providers",
-        "POST https://openoid.eduardoneville.com/v1/keys",
-        "POST https://openoid.eduardoneville.com/v1/provider-keys",
+        "POST https://openoid.dev/v1/keys",
+        "POST https://openoid.dev/v1/provider-keys",
         "Authorization: Bearer",
         "nasdaq--get_stock_quote",
         "POST /v1/discover",
@@ -119,7 +119,7 @@ async fn llms_txt_and_full_share_the_docs_shape() {
         "/v1/run",
         "/mcp",
         "`discover`, `inspect`, `run`",
-        "https://gateway.openoid.eduardoneville.com/openapi.json",
+        "https://gateway.openoid.dev/openapi.json",
         "`nasdaq` (20 tools)",
     ] {
         assert!(txt.contains(needle), "llms.txt missing {needle:?}");
@@ -130,7 +130,7 @@ async fn llms_txt_and_full_share_the_docs_shape() {
     assert_eq!(status, StatusCode::OK);
     assert!(full.contains(&txt));
     assert!(full.contains("name: openoid"));
-    assert!(full.contains("POST https://openoid.eduardoneville.com/v1/keys"));
+    assert!(full.contains("POST https://openoid.dev/v1/keys"));
     assert!(full.contains("## Providers"));
     assert!(full.contains("## FAQ"));
     assert!(full.contains("no runs tool"));
@@ -149,10 +149,7 @@ async fn openapi_lists_routes_mcp_and_bounded_endpoint_count() {
     let doc: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(doc["openapi"], "3.1.0");
     assert_eq!(doc["info"]["title"], "Openoid Gateway API");
-    assert_eq!(
-        doc["servers"][0]["url"],
-        "https://gateway.openoid.eduardoneville.com"
-    );
+    assert_eq!(doc["servers"][0]["url"], "https://gateway.openoid.dev");
     assert!(doc["components"]["schemas"]["Error"].is_object());
     assert!(doc["components"]["schemas"]["Endpoint"].is_object());
     assert!(doc["paths"]["/mcp"]["post"].is_object());
@@ -217,10 +214,7 @@ async fn well_known_agent_skills_index_matches_skill_md_sha256() {
     let skill_entry = &skills[0];
     assert_eq!(skill_entry["name"], "openoid");
     assert_eq!(skill_entry["type"], "skill");
-    assert_eq!(
-        skill_entry["url"],
-        "https://gateway.openoid.eduardoneville.com/SKILL.md"
-    );
+    assert_eq!(skill_entry["url"], "https://gateway.openoid.dev/SKILL.md");
     assert!(
         skill_entry["description"]
             .as_str()
@@ -243,7 +237,7 @@ async fn well_known_api_catalog_links_the_agent_surface() {
     assert_eq!(header_str(&headers, header::CACHE_CONTROL), "no-store");
 
     let doc: Value = serde_json::from_str(&body).unwrap();
-    let origin = "https://gateway.openoid.eduardoneville.com";
+    let origin = "https://gateway.openoid.dev";
     let entry = &doc["linkset"][0];
     assert_eq!(entry["anchor"], format!("{origin}/"));
     assert_eq!(

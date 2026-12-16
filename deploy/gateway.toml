@@ -3,9 +3,9 @@
 
 [server]
 bind = "0.0.0.0:8892"
-public_origin = "https://gateway.openoid.eduardoneville.com"
+public_origin = "https://gateway.openoid.dev"
 # Browser origins allowed to call /v1/* cross-origin (the website playground).
-cors_origins = ["https://openoid.eduardoneville.com"]
+cors_origins = ["https://openoid.dev"]
 
 [registry]
 path = "/etc/openoid/registry.json"
@@ -38,4 +38,4 @@ catalog_refresh = "30s"
 
 [mcp]
 # Public Cloudflare/Traefik host plus the tailnet host; localhost is always allowed.
-public_hosts = ["gateway.openoid.eduardoneville.com", "phalanx.tail281a7a.ts.net"]
+public_hosts = ["gateway.openoid.dev", "phalanx.tail281a7a.ts.net"]

@@ -327,7 +327,7 @@ async fn free_connector_executes_with_path_query_and_body() {
     assert_eq!(records[0].headers["content-type"], "application/json");
     assert_eq!(
         records[0].headers["user-agent"],
-        "OpenoidBot/0.1 (+https://openoid.eduardoneville.com)"
+        "OpenoidBot/0.1 (+https://openoid.dev)"
     );
     assert_eq!(records[0].headers["accept"], "application/json, */*");
     assert!(!records[0].headers.contains_key("authorization"));
