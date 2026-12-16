@@ -7,6 +7,8 @@ connector catalog from Node's control plane into one registry, then runs every
 endpoint (hosted backend, native `/v1/run`, or the Rust HTTP connector executor)
 with control-plane auth, billing/audit and idempotency.
 
+Remaining work for future agents: see [ROADMAP.md](ROADMAP.md).
+
 ## Architecture
 
 Two origins, two services:
