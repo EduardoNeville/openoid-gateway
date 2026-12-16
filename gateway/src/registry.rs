@@ -77,6 +77,22 @@ impl Endpoint {
     pub fn is_free(&self) -> bool {
         self.free
     }
+
+    /// Hosted and native endpoints are read-only; connector rows follow
+    /// `spec.method` (GET/HEAD/OPTIONS read, everything else mutates).
+    pub fn is_read_only(&self) -> bool {
+        match &self.exec {
+            Exec::Hosted { .. } | Exec::Native { .. } => true,
+            Exec::Connector { spec, .. } => matches!(
+                spec.get("method")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .map(str::to_ascii_uppercase)
+                    .as_deref(),
+                Some("GET" | "HEAD" | "OPTIONS")
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -877,6 +893,8 @@ mod tests {
 
         let connector = merged.resolve("acme--get_thing").unwrap();
         assert!(!connector.is_free());
+        assert!(connector.is_read_only());
+        assert!(!merged.resolve("acme--pay_unitized").unwrap().is_read_only());
         assert_eq!(connector.price_micros, 1000);
         assert!(connector.keywords.is_empty());
         assert!(connector.aliases.is_empty());
@@ -896,6 +914,7 @@ mod tests {
 
         let native = merged.resolve("nativeco--compute").unwrap();
         assert!(!native.is_free());
+        assert!(native.is_read_only());
         assert_eq!(native.backend, "openoid-native");
         assert!(matches!(
             &native.exec,
@@ -904,9 +923,11 @@ mod tests {
 
         let free_native = merged.resolve("nativeco--ping").unwrap();
         assert!(free_native.is_free());
+        assert!(free_native.is_read_only());
 
         let hosted = merged.resolve("nasdaq--get_stock_quote").unwrap();
         assert!(hosted.is_free());
+        assert!(hosted.is_read_only());
         assert_eq!(hosted.price_micros, 0);
         match &hosted.exec {
             Exec::Hosted { backend, repo_id } => {
@@ -946,6 +967,53 @@ mod tests {
         });
         assert_eq!(page.total, 2);
         assert_eq!(page.items[0].score, 0);
+    }
+
+    #[test]
+    fn connector_read_only_follows_spec_method() {
+        let methods = [
+            ("get", true),
+            ("HEAD", true),
+            (" options ", true),
+            ("POST", false),
+            ("put", false),
+            ("PATCH", false),
+            ("DELETE", false),
+        ];
+        let endpoints: Vec<SnapshotEndpoint> = methods
+            .iter()
+            .enumerate()
+            .map(|(i, (method, _))| {
+                serde_json::from_value(json!({
+                    "id": format!("up--m{i}"),
+                    "provider": "up",
+                    "name": "Method",
+                    "kind": "http",
+                    "free": true,
+                    "spec": { "method": method, "path": "/x" },
+                    "input_schema": { "type": "object" }
+                }))
+                .unwrap()
+            })
+            .collect();
+        let snapshot = CatalogSnapshot {
+            providers: vec![Provider {
+                id: "up".into(),
+                name: "Up".into(),
+                description: String::new(),
+                url: None,
+                docs_url: None,
+                base_url: Some("https://up.example.com".into()),
+                auth: None,
+            }],
+            endpoints,
+            ..Default::default()
+        };
+        let merged = fixture().with_snapshot(&snapshot);
+        for (i, (method, read_only)) in methods.iter().enumerate() {
+            let ep = merged.resolve(&format!("up--m{i}")).unwrap();
+            assert_eq!(ep.is_read_only(), *read_only, "method {method}");
+        }
     }
 
     #[test]

@@ -125,14 +125,14 @@ pub fn render_skill_md(reg: &Registry, config: &Config) -> String {
     );
     let _ = writeln!(
         out,
-        "3. **run** it. A failed call costs nothing; read the error before retrying."
+        "3. **run_read** it for read-only endpoints, or **run_write** it for mutating endpoints. A failed call costs nothing; read the error before retrying."
     );
     let _ = writeln!(out);
     let _ = writeln!(out, "## If the MCP server is attached");
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "Tools: `discover`, `inspect`, `run`, over Streamable HTTP at `POST {origin}/mcp`."
+        "Tools: `discover`, `inspect`, `run_read`, `run_write`, over Streamable HTTP at `POST {origin}/mcp`."
     );
     let _ = writeln!(out);
     let _ = writeln!(out, "```");
@@ -143,7 +143,7 @@ pub fn render_skill_md(reg: &Registry, config: &Config) -> String {
     );
     let _ = writeln!(
         out,
-        "run      {{ \"endpoint\": \"nasdaq--get_stock_quote\", \"input\": {{ \"symbol\": \"AAPL\" }} }}"
+        "run_read {{ \"endpoint\": \"nasdaq--get_stock_quote\", \"input\": {{ \"symbol\": \"AAPL\" }} }}"
     );
     let _ = writeln!(out, "```");
     let _ = writeln!(out);
@@ -166,7 +166,7 @@ pub fn render_skill_md(reg: &Registry, config: &Config) -> String {
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "`run` answers `{{run_id, status, endpoint, output, …}}` or `{{error:{{code,message,details?}}}}`."
+        "`POST /v1/run` answers `{{run_id, status, endpoint, output, …}}` or `{{error:{{code,message,details?}}}}`; MCP `run_read`/`run_write` return the same envelope. `run_read` accepts hosted/native endpoints and GET/HEAD/OPTIONS connector rows; `run_write` accepts mutating connector rows (POST/PUT/PATCH/DELETE). Each rejects the other class with `invalid_input` before any claim."
     );
     let _ = writeln!(
         out,
@@ -257,7 +257,7 @@ pub fn render_llms_txt(reg: &Registry, config: &Config) -> String {
     let _ = writeln!(out, "## What this is");
     let _ = writeln!(
         out,
-        "Openoid is a hosted gateway in front of {providers} data providers: {hosted} hosted free tools from {hosted_providers} providers plus a connector catalog that includes BYOK paid APIs. Free endpoints are keyless: no account, no key, no markup. The same catalog answers over REST (`POST /v1/discover`, `/v1/inspect`, `/v1/run`) and over MCP Streamable HTTP at `{origin}/mcp` with three tools: `discover`, `inspect`, `run`. Code is MIT licensed."
+        "Openoid is a hosted gateway in front of {providers} data providers: {hosted} hosted free tools from {hosted_providers} providers plus a connector catalog that includes BYOK paid APIs. Free endpoints are keyless: no account, no key, no markup. The same catalog answers over REST (`POST /v1/discover`, `/v1/inspect`, `/v1/run`) and over MCP Streamable HTTP at `{origin}/mcp` with four tools: `discover`, `inspect`, `run_read`, `run_write`. Code is MIT licensed."
     );
     let _ = writeln!(out);
     let _ = writeln!(out, "## When to use it");
@@ -309,7 +309,7 @@ pub fn render_llms_txt(reg: &Registry, config: &Config) -> String {
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "MCP is Streamable HTTP (stateless) at `{origin}/mcp`, with tools `discover`, `inspect`, `run`:"
+        "MCP is Streamable HTTP (stateless) at `{origin}/mcp`, with tools `discover`, `inspect`, `run_read`, `run_write`:"
     );
     let _ = writeln!(out);
     let _ = writeln!(out, "```json");
@@ -404,12 +404,12 @@ fn faq(reg: &Registry, config: &Config) -> String {
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "**Which endpoint id do I use?** Canonical ids are `<provider>--<operation>`. `discover` returns them and `inspect`/`run` also accept a hosted endpoint's original repo id as an alias."
+        "**Which endpoint id do I use?** Canonical ids are `<provider>--<operation>`. `discover` returns them and `inspect`, `run_read`, `run_write` (and REST `/v1/run`) also accept a hosted endpoint's original repo id as an alias."
     );
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "**Why is there no runs tool?** The gateway is stateless: `run` returns a `run_id` but keeps no per-caller run history. Every run envelope carries `elapsed_ms` and the backend payload under `output`."
+        "**Why is there no runs tool?** The gateway is stateless: `run_read`/`run_write` return a `run_id` but keep no per-caller run history. Every run envelope carries `elapsed_ms` and the backend payload under `output`."
     );
     let _ = writeln!(out);
     let _ = writeln!(
@@ -451,6 +451,7 @@ fn endpoint_schema() -> Value {
             "price_micros": { "type": "integer" },
             "price_usd": { "type": "number" },
             "free": { "type": "boolean" },
+            "read_only": { "type": "boolean" },
             "required": { "type": "array", "items": { "type": "string" } },
             "input_schema": { "type": "object" }
         }
@@ -577,7 +578,7 @@ pub fn render_openapi(reg: &Registry, config: &Config) -> Value {
                 "responses": { "200": { "description": "{count, items}" } }
             } },
             "/mcp": { "post": {
-                "summary": "MCP Streamable HTTP (stateless JSON-RPC 2.0), three tools: discover, inspect, run",
+                "summary": "MCP Streamable HTTP (stateless JSON-RPC 2.0), four tools: discover, inspect, run_read, run_write",
                 "requestBody": { "content": { "application/json": { "schema": {
                     "type": "object",
                     "required": ["jsonrpc", "method"],

@@ -315,6 +315,7 @@ async fn public_endpoints_list_and_detail() {
     assert_eq!(card["price_micros"], 0);
     assert_eq!(card["price_usd"], 0);
     assert_eq!(card["free"], true);
+    assert_eq!(card["read_only"], true);
     assert!(card["required"].is_array());
     assert!(card.get("input_schema").is_none());
     assert!(card.get("score").is_none());
@@ -338,6 +339,7 @@ async fn public_endpoints_list_and_detail() {
     assert_eq!(detail["price_micros"], 0);
     assert_eq!(detail["price_usd"], 0);
     assert_eq!(detail["free"], true);
+    assert_eq!(detail["read_only"], true);
     assert_eq!(detail["required"], json!(["symbol"]));
     assert_eq!(detail["request"], Value::Null);
     assert!(detail["input_schema"]["properties"]["symbol"].is_object());
@@ -383,6 +385,7 @@ async fn discover_route() {
     assert_eq!(first["score"], 19);
     assert_eq!(first["matched"], json!(["stock", "quote"]));
     assert_eq!(first["free"], true);
+    assert_eq!(first["read_only"], true);
     assert_eq!(first["required"], json!(["symbol"]));
     assert!(first.get("input_schema").is_none());
 
@@ -432,6 +435,7 @@ async fn inspect_route() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["id"], "nasdaq--get_stock_quote");
+    assert_eq!(body["read_only"], true);
     assert_eq!(body["required"], json!(["symbol"]));
     assert_eq!(body["request"], Value::Null);
     assert!(body["input_schema"].is_object());
