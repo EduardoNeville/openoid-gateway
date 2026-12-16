@@ -37,7 +37,10 @@ free tools from 14 providers, 49 native endpoints, and ~4,217 connector rows
 (`kind: "http"` specs executed by `gateway/src/connector.rs`). The hosted
 `registry/registry.json` stays at 122 endpoints; Node's snapshot is merged in at
 runtime and refreshed every `control.catalog_refresh` (30 s) with an ETag
-(`304` keeps the current registry).
+(`304` keeps the current registry). Snapshot rows may carry optional additive
+`keywords` and `aliases` for discovery scoring; absent fields (or blank entries)
+are treated as empty. Node's `GET /internal/catalog` must export them for
+connector/native rows to rank on them (paired `openoid` lane item 5).
 
 ### Auth, audit and keys
 
