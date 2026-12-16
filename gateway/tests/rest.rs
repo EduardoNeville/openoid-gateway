@@ -244,126 +244,20 @@ async fn backend_marked_down_returns_503() {
 }
 
 #[tokio::test]
-async fn public_catalog_routes() {
+async fn removed_public_catalog_routes_return_404_not_found() {
     let (_fake, _state, router) = setup(|_| {}).await;
 
-    let (status, _, stats) = get_json(&router, "/public/v1/stats").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        stats,
-        json!({
-            "endpoint_count": 122,
-            "provider_count": 14,
-            "category_count": 8,
-            "free_endpoints": 122
-        })
-    );
-
-    let (status, _, providers) = get_json(&router, "/public/v1/providers").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(providers["count"], 14);
-    let items = providers["items"].as_array().unwrap();
-    assert_eq!(items.len(), 14);
-    let nasdaq = items.iter().find(|p| p["id"] == "nasdaq").unwrap();
-    assert_eq!(nasdaq["endpoint_count"], 20);
-    assert_eq!(nasdaq["from_micros"], 0);
-    assert_eq!(nasdaq["credential_required"], false);
-    assert_eq!(nasdaq["connector"], false);
-    assert_eq!(nasdaq["configured"], false);
-    assert_eq!(nasdaq["byok_available"], false);
-    assert!(nasdaq["docs_url"].is_string());
-
-    let (status, _, categories) = get_json(&router, "/public/v1/categories").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(categories["count"], 8);
-    let equities = categories["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["id"] == "equities")
-        .unwrap();
-    assert_eq!(equities["name"], "equities");
-    assert_eq!(equities["endpoint_count"], 26);
-    assert_eq!(equities["from_micros"], 0);
-    assert!(equities["description"].is_string());
-}
-
-#[tokio::test]
-async fn public_endpoints_list_and_detail() {
-    let (_fake, _state, router) = setup(|_| {}).await;
-
-    let (status, _, body) = get_json(
-        &router,
-        "/public/v1/endpoints?provider=nasdaq&limit=2&offset=1",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["query"], "");
-    assert_eq!(body["total"], 20);
-    assert_eq!(body["count"], 2);
-    assert_eq!(body["limit"], 2);
-    assert_eq!(body["offset"], 1);
-    let items = body["items"].as_array().unwrap();
-    assert_eq!(items.len(), 2);
-    assert!(items.iter().all(|i| i["provider"] == "nasdaq"));
-    let card = &items[0];
-    assert!(card["id"].is_string());
-    assert!(card["name"].is_string());
-    assert!(card["description"].is_string());
-    assert!(card["category"].is_string());
-    assert!(card["tags"].is_array());
-    assert_eq!(card["price_micros"], 0);
-    assert_eq!(card["price_usd"], 0);
-    assert_eq!(card["free"], true);
-    assert!(card["required"].is_array());
-    assert!(card.get("input_schema").is_none());
-    assert!(card.get("score").is_none());
-    assert!(card.get("matched").is_none());
-
-    let (status, _, body) = get_json(&router, "/public/v1/endpoints?q=stock%20quote").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["query"], "stock quote");
-    assert_eq!(body["items"][0]["id"], "nasdaq--get_stock_quote");
-    assert!(body["items"][0].get("input_schema").is_none());
-
-    let (status, _, body) = get_json(&router, "/public/v1/endpoints?tag=free&limit=200").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["total"], 106);
-
-    let (status, _, detail) =
-        get_json(&router, "/public/v1/endpoints/nasdaq--get_stock_quote").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(detail["id"], "nasdaq--get_stock_quote");
-    assert_eq!(detail["provider"], "nasdaq");
-    assert_eq!(detail["price_micros"], 0);
-    assert_eq!(detail["price_usd"], 0);
-    assert_eq!(detail["free"], true);
-    assert_eq!(detail["required"], json!(["symbol"]));
-    assert_eq!(detail["request"], Value::Null);
-    assert!(detail["input_schema"]["properties"]["symbol"].is_object());
-    assert_eq!(detail["provider_info"]["id"], "nasdaq");
-    assert!(detail["provider_info"]["name"].is_string());
-    assert!(detail["provider_info"]["description"].is_string());
-
-    // Aliases resolve to the canonical endpoint and echo the canonical id.
-    let (status, _, alias) = get_json(
-        &router,
-        "/public/v1/endpoints/aaa_gas_prices--get_national_average",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(alias["id"], "aaa_gas_prices--get_national_average");
-    let (status, _, raw) = get_json(
-        &router,
-        "/public/v1/endpoints/aaa-gas-prices--~get_national_average",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(raw["id"], "aaa_gas_prices--get_national_average");
-
-    let (status, _, body) = get_json(&router, "/public/v1/endpoints/nope--nope").await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(body["error"]["code"], "endpoint_not_found");
+    for uri in [
+        "/public/v1/stats",
+        "/public/v1/endpoints",
+        "/public/v1/endpoints/nasdaq--get_stock_quote",
+        "/public/v1/providers",
+        "/public/v1/categories",
+    ] {
+        let (status, _, body) = get_json(&router, uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "expected 404 for {uri}");
+        assert_eq!(body["error"]["code"], "not_found", "for {uri}");
+    }
 }
 
 #[tokio::test]
@@ -797,16 +691,16 @@ async fn rate_limit_returns_429_after_burst() {
     .await;
 
     for _ in 0..3 {
-        let (status, _, _) = get_req(&router, "/public/v1/stats", Some("203.0.113.9")).await;
+        let (status, _, _) = get_req(&router, "/SKILL.md", Some("203.0.113.9")).await;
         assert_eq!(status, StatusCode::OK);
     }
-    let (status, headers, body) = get_req(&router, "/public/v1/stats", Some("203.0.113.9")).await;
+    let (status, headers, body) = get_req(&router, "/SKILL.md", Some("203.0.113.9")).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(body["error"]["code"], "rate_limited");
     assert_eq!(header_str(&headers, header::RETRY_AFTER), "1");
 
     // Another client still has its own bucket.
-    let (status, _, _) = get_req(&router, "/public/v1/stats", Some("203.0.113.10")).await;
+    let (status, _, _) = get_req(&router, "/SKILL.md", Some("203.0.113.10")).await;
     assert_eq!(status, StatusCode::OK);
 
     // /health is exempt from the limiter.

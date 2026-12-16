@@ -14,17 +14,24 @@ Remaining work for future agents: see [ROADMAP.md](ROADMAP.md).
 Two origins, two services:
 
 - **Gateway** (`gateway.openoid.dev`, this repo, Rust): public data
-  plane. `POST /v1/discover`, `/v1/inspect`, `/v1/run`, the `/public/v1/*`
-  catalog views, stateless MCP Streamable HTTP at `/mcp` (three tools:
-  `discover`, `inspect`, `run`) and the generated docs (`/SKILL.md`,
-  `/llms.txt`, `/llms-full.txt`, `/openapi.json`, `/.well-known/*`). It also
-  serves `GET /registry.json` — the raw hosted 122-endpoint registry, public and
-  `cache-control: no-store` — which Node polls every 60 s.
+  plane. `POST /v1/discover`, `/v1/inspect`, `/v1/run`, stateless MCP
+  Streamable HTTP at `/mcp` (three tools: `discover`, `inspect`, `run`) and
+  the generated docs (`/SKILL.md`, `/llms.txt`, `/llms-full.txt`,
+  `/openapi.json`, `/.well-known/*`). It also serves `GET /registry.json` — the
+  raw hosted 122-endpoint registry, public and `cache-control: no-store` —
+  which Node polls every 60 s.
 - **Node Openoid** (`openoid.dev`, separate repo, `http://openoid:8890`
   on `proxy-net`): control plane and website. It owns accounts, API keys, the
   live catalog at `GET /internal/catalog`, idempotent run booking
   (`POST /internal/runs/claim` / `runs/finish`), BYOK provider keys, and the key
   minting UI.
+
+Canonical catalogue browsing and counts live only on Node:
+`https://openoid.dev/public/v1/{stats,endpoints,endpoints/{id},providers,categories}`.
+The gateway's former duplicate `/public/v1/*` merged-catalog views were removed
+(ROADMAP item 8) so the two catalogs cannot drift; gateway clients discover the
+live merged catalog with `POST /v1/discover` and inspect it with
+`POST /v1/inspect`.
 
 The gateway talks to Node's token-gated `/internal/*` API with
 `x-openoid-internal: $OPENOID_INTERNAL_TOKEN`. Both containers read the same
@@ -181,9 +188,8 @@ curl -s http://127.0.0.1:8892/health
 `--config` also reads `OPENOID_GW_CONFIG` and defaults to
 `/etc/openoid/gateway.toml`. With a Node instance on `control.url` the merged
 catalog refreshes at boot and every `catalog_refresh`; without live backends or
-Node, `/v1/discover`, `/v1/inspect`, `/public/v1/*`, `/mcp` and the generated
-docs still work from the registry, while `/v1/run` answers 503
-`upstream_unavailable`.
+Node, `/v1/discover`, `/v1/inspect`, `/mcp` and the generated docs still work
+from the registry, while `/v1/run` answers 503 `upstream_unavailable`.
 
 ### REST
 
@@ -208,10 +214,12 @@ curl -s -X POST http://127.0.0.1:8892/v1/run \
   -d '{"endpoint":"acme--get_thing","input":{"id":"42"}}'
 ```
 
-Also: `GET /health`, `GET /registry.json` (hosted 122-endpoint JSON for Node),
-`GET /public/v1/stats`, `GET /public/v1/endpoints`,
-`GET /public/v1/endpoints/{id}`, `GET /public/v1/providers`,
-`GET /public/v1/categories`. Errors are `{error:{code,message,details?}}`:
+Also: `GET /health`, `GET /registry.json` (hosted 122-endpoint JSON for Node).
+The gateway no longer serves `/public/v1/*`: the canonical catalogue API is
+Node's `https://openoid.dev/public/v1/{stats,endpoints,endpoints/{id},providers,categories}`
+and the gateway's duplicate merged-catalog views were removed (ROADMAP item 8)
+to avoid drift; use `POST /v1/discover` and `POST /v1/inspect` here for the live
+merged catalog. Errors are `{error:{code,message,details?}}`:
 400 `invalid_input`, 401 `unauthorized`, 404 `endpoint_not_found`, 422
 (`upstream_error`, `provider_not_configured`, `invalid_spec`, `timeout`,
 `blocked_target`, `dns_failure`), 429, 503 `upstream_unavailable`, 504

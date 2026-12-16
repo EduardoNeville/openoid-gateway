@@ -207,7 +207,7 @@ pub fn render_skill_md(reg: &Registry, config: &Config) -> String {
         out,
         "Do not guess ids: discover by `provider` filter (e.g. `nasdaq`, `carfax`) or list them at"
     );
-    let _ = writeln!(out, "`GET {origin}/public/v1/providers`.");
+    let _ = writeln!(out, "`GET {KEY_ORIGIN}/public/v1/providers`.");
     out
 }
 
@@ -263,7 +263,7 @@ pub fn render_llms_txt(reg: &Registry, config: &Config) -> String {
     let _ = writeln!(out, "## When to use it");
     let _ = writeln!(
         out,
-        "Reach for Openoid instead of writing your own scraper or signing up for each provider separately: stock and crypto quotes, financials, insider filings, weather, air quality, jobs, company data, vehicle listings, Web3 jobs, the YC directory, LLM benchmarks and the connector catalog. The catalog is browsable without a key (`GET {origin}/public/v1/endpoints`) and a failed call costs nothing."
+        "Reach for Openoid instead of writing your own scraper or signing up for each provider separately: stock and crypto quotes, financials, insider filings, weather, air quality, jobs, company data, vehicle listings, Web3 jobs, the YC directory, LLM benchmarks and the connector catalog. The catalog is browsable without a key (`GET {KEY_ORIGIN}/public/v1/endpoints`) and a failed call costs nothing."
     );
     let _ = writeln!(out);
     let _ = writeln!(out, "## Use it now");
@@ -349,9 +349,9 @@ pub fn render_llms_txt(reg: &Registry, config: &Config) -> String {
     );
     let _ = writeln!(
         out,
-        "- Browse: {origin}/public/v1/endpoints   Search: `?q=<term>`   One entry: `/public/v1/endpoints/<id>`"
+        "- Browse: {KEY_ORIGIN}/public/v1/endpoints   Search: `?q=<term>`   One entry: `{KEY_ORIGIN}/public/v1/endpoints/<id>`"
     );
-    let _ = writeln!(out, "- Counts: {origin}/public/v1/stats");
+    let _ = writeln!(out, "- Counts: {KEY_ORIGIN}/public/v1/stats");
     let _ = writeln!(out, "- Providers:");
     for provider in &reg.providers {
         let _ = writeln!(
@@ -543,38 +543,6 @@ pub fn render_openapi(reg: &Registry, config: &Config) -> Value {
                     "503": { "description": "upstream_unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
                     "504": { "description": "upstream_timeout", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
                 }
-            } },
-            "/public/v1/stats": { "get": {
-                "summary": "Aggregate registry counts",
-                "responses": { "200": { "description": "{endpoint_count, provider_count, category_count, free_endpoints}" } }
-            } },
-            "/public/v1/endpoints": { "get": {
-                "summary": "Browse the catalog",
-                "parameters": [
-                    { "name": "q", "in": "query", "schema": { "type": "string" } },
-                    { "name": "provider", "in": "query", "schema": { "type": "string" } },
-                    { "name": "category", "in": "query", "schema": { "type": "string" } },
-                    { "name": "tag", "in": "query", "schema": { "type": "string" } },
-                    { "name": "limit", "in": "query", "schema": { "type": "integer" } },
-                    { "name": "offset", "in": "query", "schema": { "type": "integer" } }
-                ],
-                "responses": { "200": { "description": "{query, total, count, offset, limit, items}" } }
-            } },
-            "/public/v1/endpoints/{id}": { "get": {
-                "summary": "One endpoint by canonical id or raw alias",
-                "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
-                "responses": {
-                    "200": { "description": "endpoint detail", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Endpoint" } } } },
-                    "404": { "description": "endpoint_not_found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
-                }
-            } },
-            "/public/v1/providers": { "get": {
-                "summary": "Providers with endpoint counts",
-                "responses": { "200": { "description": "{count, items}" } }
-            } },
-            "/public/v1/categories": { "get": {
-                "summary": "Categories with endpoint counts",
-                "responses": { "200": { "description": "{count, items}" } }
             } },
             "/mcp": { "post": {
                 "summary": "MCP Streamable HTTP (stateless JSON-RPC 2.0), three tools: discover, inspect, run",
