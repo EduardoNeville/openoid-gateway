@@ -221,7 +221,18 @@ anonymous run quota was not carried over, and current docs do not claim one.
   runs, keyless anonymous traffic still bounded by IP, and the documented policy
   matches behavior; config validation added.
 
-### 4. P2 — MCP `runs` tool (optional)
+### 4. P2 — MCP `runs` tool (optional) — DEFERRED
+
+**Decision (2026-12-16): skipped/deferred.** The gateway is stateless and keeps
+no run history; Node owns the SQLite audit log and already exposes `GET
+/v1/runs` for authenticated users. Adding `runs` would require forwarding the
+caller's bearer to Node or adding a token-gated internal read endpoint, would
+expand the MCP surface beyond the four tools of #27, and would make the data
+plane depend on run history it deliberately does not own. There is no demand
+or load evidence for it. Revisit only if authenticated MCP clients explicitly
+ask for run history; then keep it bounded (`limit`/`offset`), return an empty
+list or a clear `isError` result for anonymous callers, and map Node 401/503 to
+`isError` tool results.
 
 MCP currently exposes `discover`, `inspect`, `run`. A `runs` tool needs the
 caller's identity from the MCP `Authorization` header; the MCP handler already
