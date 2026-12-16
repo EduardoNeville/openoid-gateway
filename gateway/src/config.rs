@@ -99,6 +99,11 @@ pub struct LimitsConfig {
     pub max_body_bytes: usize,
     pub rate_limit_per_min: u32,
     pub rate_limit_burst: u32,
+    /// Per-account token bucket for authenticated callers, enforced once auth
+    /// resolves an `account_id` (keys of one account share the bucket). Set
+    /// both to 0 to disable per-account limiting.
+    pub per_account_rate_limit_per_min: u32,
+    pub per_account_rate_limit_burst: u32,
     pub trust_forwarded_for: bool,
     /// Single-IP client headers trusted in order when the TCP peer is local or
     /// private (the docker proxy path); `X-Forwarded-For` is handled separately.
@@ -111,6 +116,8 @@ impl Default for LimitsConfig {
             max_body_bytes: 1_048_576,
             rate_limit_per_min: 120,
             rate_limit_burst: 40,
+            per_account_rate_limit_per_min: 300,
+            per_account_rate_limit_burst: 60,
             trust_forwarded_for: true,
             trust_headers: vec!["cf-connecting-ip".into()],
         }
@@ -223,6 +230,16 @@ impl Config {
         if self.limits.rate_limit_burst == 0 {
             bail!("limits.rate_limit_burst must be at least 1");
         }
+        let account_disabled = self.limits.per_account_rate_limit_per_min == 0
+            && self.limits.per_account_rate_limit_burst == 0;
+        if !account_disabled
+            && (self.limits.per_account_rate_limit_per_min == 0
+                || self.limits.per_account_rate_limit_burst == 0)
+        {
+            bail!(
+                "limits.per_account_rate_limit_per_min and limits.per_account_rate_limit_burst must both be greater than zero, or both zero to disable"
+            );
+        }
         if self.limits.trust_headers.iter().any(|name| {
             name.is_empty()
                 || !name
@@ -332,6 +349,8 @@ open_for = "15s"
 max_body_bytes = 1048576
 rate_limit_per_min = 120
 rate_limit_burst = 40
+per_account_rate_limit_per_min = 300
+per_account_rate_limit_burst = 60
 trust_forwarded_for = true
 trust_headers = ["cf-connecting-ip"]
 
@@ -361,6 +380,8 @@ catalog_refresh = "30s"
         assert_eq!(cfg.limits.max_body_bytes, 1_048_576);
         assert_eq!(cfg.limits.rate_limit_per_min, 120);
         assert_eq!(cfg.limits.rate_limit_burst, 40);
+        assert_eq!(cfg.limits.per_account_rate_limit_per_min, 300);
+        assert_eq!(cfg.limits.per_account_rate_limit_burst, 60);
         assert!(cfg.limits.trust_forwarded_for);
         assert_eq!(cfg.limits.trust_headers, vec!["cf-connecting-ip"]);
         assert_eq!(
@@ -382,6 +403,8 @@ catalog_refresh = "30s"
         assert_eq!(cfg.upstream.request_timeout, Duration::from_secs(25));
         assert_eq!(cfg.breaker.failures_to_open, 5);
         assert_eq!(cfg.limits.max_body_bytes, 1_048_576);
+        assert_eq!(cfg.limits.per_account_rate_limit_per_min, 300);
+        assert_eq!(cfg.limits.per_account_rate_limit_burst, 60);
         assert_eq!(cfg.limits.trust_headers, vec!["cf-connecting-ip"]);
         assert!(cfg.mcp.public_hosts.is_empty());
         assert_eq!(cfg.control.request_timeout, Duration::from_secs(2));
@@ -442,6 +465,18 @@ catalog_refresh = "30s"
         let mut cfg = Config::default();
         cfg.limits.trust_headers = vec!["bad header".into()];
         assert!(cfg.validate().is_err());
+
+        // Account limits must be both positive or both zero (disabled).
+        let mut cfg = Config::default();
+        cfg.limits.per_account_rate_limit_per_min = 0;
+        assert!(cfg.validate().is_err());
+        let mut cfg = Config::default();
+        cfg.limits.per_account_rate_limit_burst = 0;
+        assert!(cfg.validate().is_err());
+        let mut cfg = Config::default();
+        cfg.limits.per_account_rate_limit_per_min = 0;
+        cfg.limits.per_account_rate_limit_burst = 0;
+        cfg.validate().unwrap();
 
         let mut cfg = Config::default();
         cfg.control.url = "ftp://openoid".into();

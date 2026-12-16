@@ -278,6 +278,14 @@ pub(crate) async fn execute_run(
             None
         }
     };
+    // Account limit applies once identity is known and before validation,
+    // claim, execution or finish; keyless anonymous callers have no bucket and
+    // remain bounded only by the per-IP middleware.
+    if let Some(account_id) = account_id.as_deref()
+        && !state.account_limiter.check(account_id)
+    {
+        return Err(GatewayError::rate_limited());
+    }
 
     let header_idem = headers
         .and_then(|headers| headers.get("idempotency-key"))

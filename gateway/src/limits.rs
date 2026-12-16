@@ -21,6 +21,8 @@ struct Inner {
 pub struct RateLimiter {
     rate_per_sec: f64,
     burst: f64,
+    /// Both zero disables limiting (always allows).
+    disabled: bool,
     inner: Mutex<Inner>,
 }
 
@@ -29,6 +31,7 @@ impl RateLimiter {
         Self {
             rate_per_sec: f64::from(rate_per_min) / 60.0,
             burst: f64::from(burst),
+            disabled: rate_per_min == 0 && burst == 0,
             inner: Mutex::new(Inner {
                 buckets: HashMap::new(),
                 last_prune: Instant::now(),
@@ -41,6 +44,9 @@ impl RateLimiter {
     }
 
     pub fn check_at(&self, key: &str, now: Instant) -> bool {
+        if self.disabled {
+            return true;
+        }
         let mut inner = self.inner.lock().unwrap();
         if now
             .checked_duration_since(inner.last_prune)
@@ -168,6 +174,16 @@ mod tests {
         assert!(limiter.check_at("k", t0 + Duration::from_secs(3600)));
         assert!(limiter.check_at("k", t0 + Duration::from_secs(3600)));
         assert!(!limiter.check_at("k", t0 + Duration::from_secs(3600)));
+    }
+
+    #[test]
+    fn zero_rate_and_burst_disables_the_limiter() {
+        let limiter = RateLimiter::new(0, 0);
+        let t0 = Instant::now();
+        for _ in 0..100 {
+            assert!(limiter.check_at("acct_1", t0));
+        }
+        assert_eq!(limiter.bucket_count(), 0);
     }
 
     #[test]

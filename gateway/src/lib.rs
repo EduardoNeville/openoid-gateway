@@ -43,6 +43,8 @@ pub struct AppState {
     pub connector: Connector,
     pub upstream: Upstream,
     pub limiter: RateLimiter,
+    /// Per-account bucket keyed by the `account_id` resolved from auth.
+    pub account_limiter: RateLimiter,
     pub started_at: Instant,
 }
 
@@ -77,6 +79,10 @@ impl AppState {
             config.limits.rate_limit_per_min,
             config.limits.rate_limit_burst,
         );
+        let account_limiter = RateLimiter::new(
+            config.limits.per_account_rate_limit_per_min,
+            config.limits.per_account_rate_limit_burst,
+        );
         let control = Control::new(&config.control)?;
         let hosted = registry.clone();
         Ok(Arc::new(Self {
@@ -87,6 +93,7 @@ impl AppState {
             connector,
             upstream,
             limiter,
+            account_limiter,
             started_at: Instant::now(),
         }))
     }

@@ -56,6 +56,25 @@ runtime and refreshed every `control.catalog_refresh` (30 s) with an ETag
   `503 upstream_unavailable` (control plane unavailable) instead of executing
   unaudited runs.
 
+### Rate limits
+
+- Every caller (anonymous and keyed) is bounded by a trusted-client-IP token
+  bucket (`[limits] rate_limit_per_min = 120`, `rate_limit_burst = 40`);
+  `/health` is exempt. Client IP trust only applies when the TCP peer is
+  loopback/private: `CF-Connecting-IP` first, then the right-most untrusted
+  `X-Forwarded-For` hop, else the peer.
+- Authenticated callers additionally have a per-account token bucket keyed by
+  the `account_id` resolved from `/internal/auth`
+  (`per_account_rate_limit_per_min = 300`, `per_account_rate_limit_burst = 60`;
+  set both to `0` to disable). It is enforced in `execute_run` after auth and
+  before validation, claim, execution and finish: over-limit requests get
+  `429 rate_limited` (`Retry-After: 1`) with no claim, backend call or finish.
+  There are no separate per-API-key limits; keys belonging to the same account
+  share one bucket.
+- **Anonymous policy**: free endpoints are keyless and anonymous. The per-IP
+  burst is the only anonymous control — there is no long-window anonymous
+  quota (the old Node 300-runs-per-5-hours quota was not carried over).
+
 ## Layout
 
 | path | role |
@@ -214,8 +233,8 @@ Also: `GET /health`, `GET /registry.json` (hosted 122-endpoint JSON for Node),
 `GET /public/v1/categories`. Errors are `{error:{code,message,details?}}`:
 400 `invalid_input`, 401 `unauthorized`, 404 `endpoint_not_found`, 422
 (`upstream_error`, `provider_not_configured`, `invalid_spec`, `timeout`,
-`blocked_target`, `dns_failure`), 429, 503 `upstream_unavailable`, 504
-`upstream_timeout`.
+`blocked_target`, `dns_failure`), 429 `rate_limited` (per-IP or per-account) or
+`upstream_rate_limited`, 503 `upstream_unavailable`, 504 `upstream_timeout`.
 
 ## MCP (Streamable HTTP)
 

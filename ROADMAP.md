@@ -58,13 +58,17 @@ design record is in `/home/eduardoneville/projects/openoid-gateway-plan/`
   truncation, secret redaction, error codes surfaced as 422). A global tower
   `ConcurrencyLimitLayer` of 128 wraps the whole router; `[upstream]
   request_timeout = 25s` plus an outer router timeout of `request_timeout + 5s`.
-- **Rate limiting**: `gateway/src/limits.rs` is per-client-IP only
-  (`[limits] rate_limit_per_min = 120`, `rate_limit_burst = 40`; token bucket
-  keyed by `client_key`: trusted single-IP headers such as `CF-Connecting-IP`
-  and the right-most untrusted `X-Forwarded-For` hop only when the TCP peer is
-  loopback/private, else the peer). `/health` is exempt. The old Node anonymous
-  300-runs-per-5-hours quota was not carried over and is not claimed in the
-  current docs.
+- **Rate limiting**: `gateway/src/limits.rs` has a per-client-IP token bucket
+  (`[limits] rate_limit_per_min = 120`, `rate_limit_burst = 40`; keyed by
+  `client_key`: trusted single-IP headers such as `CF-Connecting-IP` and the
+  right-most untrusted `X-Forwarded-For` hop only when the TCP peer is
+  loopback/private, else the peer) plus a per-account token bucket
+  (`per_account_rate_limit_per_min = 300`, `per_account_rate_limit_burst = 60`,
+  both `0` disables) enforced in `execute_run` after auth resolves `account_id`
+  and before claim/execution (429 `rate_limited`). Keys of one account share a
+  bucket; there are no separate per-key limits. Anonymous policy: keyless free
+  calls are bounded only by the per-IP burst, with no long-window anonymous
+  quota. `/health` is exempt.
 - **MCP**: `/mcp` exposes exactly `discover`, `inspect`, `run` (no `runs`
   tool; the gateway keeps no run history). `Authorization` / `X-API-Key` /
   `Idempotency-Key` headers are threaded from the MCP request into
@@ -199,7 +203,7 @@ latency, breaker state or catalog refresh health over time.
   catalog refresh failure; `cargo fmt --check`, clippy and tests pass; compose
   stays valid.
 
-### 3. P2 — Per-account rate limits and anonymous quota policy
+### 3. P2 — Per-account rate limits and anonymous quota policy (implemented)
 
 `limits.rs` is per-IP only (120/min, burst 40). After auth resolves an
 `account_id` (in `execute_run`/`/internal/auth`), there is no per-account or
@@ -220,6 +224,14 @@ anonymous run quota was not carried over, and current docs do not claim one.
 - Acceptance: tests cover account A hitting its limit while account B still
   runs, keyless anonymous traffic still bounded by IP, and the documented policy
   matches behavior; config validation added.
+- **Decision (implemented)**: per-account limits only (`[limits]
+  per_account_rate_limit_per_min = 300`, `per_account_rate_limit_burst = 60`;
+  both `0` disables), keyed by the `account_id` from `/internal/auth` so keys of
+  one account share a bucket; no separate per-key limits. Enforced in
+  `execute_run` after auth and before validation/claim/execution/finish,
+  returning `429 rate_limited` without claiming, hitting a backend or finishing.
+  Anonymous policy: keep the per-IP burst as the only anonymous control (no
+  long-window anonymous quota); `README.md` and the generated docs state this.
 
 ### 4. P2 — MCP `runs` tool (optional)
 
@@ -389,11 +401,13 @@ traffic grows, add a short-lived cache with explicit revocation semantics.
   answer 503 `upstream_unavailable` (fail-closed audit). `GET
   /internal/catalog` serves ETag/304; `[control] catalog_refresh = 30s`.
   Node owns the snapshot and SQLite; never edit its database directly.
-- **Rate limits**: 429 means the per-IP token bucket (`[limits]`) or an
-  upstream/backend `rate_limited`. Client IP trust only applies when the TCP
-  peer is loopback/private; `CF-Connecting-IP` is consulted first behind
-  Cloudflare, then the right-most untrusted `X-Forwarded-For` hop, else the
-  peer. `GET /health` is exempt.
+- **Rate limits**: 429 means the per-IP token bucket (`[limits]`), the
+  per-account bucket for authenticated callers (enforced after auth, before
+  claim/execution) or an upstream/backend `rate_limited`. Anonymous calls use
+  only the per-IP bucket (no long-window anonymous quota). Client IP trust only
+  applies when the TCP peer is loopback/private; `CF-Connecting-IP` is consulted
+  first behind Cloudflare, then the right-most untrusted `X-Forwarded-For` hop,
+  else the peer. `GET /health` is exempt.
 - **Config**: production config is baked into the image at
   `/etc/openoid/gateway.toml` (`OPENOID_GW_CONFIG`); keys mirror
   `gateway/src/config.rs` (`[server]`, `[registry]`, `[upstream]`, `[breaker]`,
