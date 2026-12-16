@@ -284,8 +284,9 @@ All are generated per request from the live merged registry and the configured
 
 ## CI, deploy and the tailnet
 
-Both workflows run on the self-hosted runner `phalanx-EduardoNeville-openoid-gateway`
-(`[self-hosted, linux, x64, phalanx]`).
+CI and deploy run on the self-hosted runner `phalanx-EduardoNeville-openoid-gateway`
+(`[self-hosted, linux, x64, phalanx]`); the live smoke runs on GitHub-hosted
+`ubuntu-latest`.
 
 - `.github/workflows/ci.yml` (push + pull request): `cargo fmt --check`,
   `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`
@@ -304,6 +305,37 @@ Both workflows run on the self-hosted runner `phalanx-EduardoNeville-openoid-gat
   before the swap and fails the job.
 - Tailnet: `https://phalanx.tail281a7a.ts.net:8892/` (tailnet only, valid TLS).
   Set up once with `sudo tailscale serve --bg --https=8892 http://127.0.0.1:8892`.
+
+### Live smoke
+
+`.github/workflows/live-smoke.yml` runs daily at 06:17 UTC and on
+`workflow_dispatch`; it never runs on `push`/`pull_request`, so it cannot block
+PR CI. It is `contents: read`, uses no secrets and only free/keyless endpoints,
+and runs on GitHub-hosted `ubuntu-latest` (curl + python3 only; no deploy-host
+docker or registry access). It is separate from the hermetic `gateway/tests`
+suite, which makes no live calls.
+
+```bash
+gh workflow run live-smoke.yml
+# optionally point at another gateway URL (default https://gateway.openoid.dev)
+gh workflow run live-smoke.yml -f base_url=https://phalanx.tail281a7a.ts.net:8892
+```
+
+For the scheduled run, set the repository variable `LIVE_SMOKE_BASE_URL` to
+override the default URL. Checks performed by `scripts/live-smoke.sh`:
+
+1. `GET /health`: `ok` is true, `backends.down == 0`, `endpoints > 0`.
+2. Hosted free run: `POST /v1/run` `nasdaq--get_stock_quote` with
+   `{"symbol":"AAPL"}`.
+3. Native free run: `POST /v1/run` `compute--uuid` with `{}`.
+4. Free connector run: `POST /v1/run` `defillama--hacks` with `{}`.
+5. MCP `initialize` at `/mcp` (`serverInfo.name == "openoid-gateway"` and a
+   `protocolVersion`) plus a free `tools/call` `discover` (`query: "weather"`)
+   asserting content and structured content exist (no claim).
+
+Each check prints its result; on failure the script prints the HTTP status and
+response body, emits a `::error::` annotation and exits non-zero. The failed
+GitHub Actions run is the alert.
 
 ### Going public
 
