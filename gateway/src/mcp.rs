@@ -243,6 +243,11 @@ impl ServerHandler for GatewayMcp {
                 let endpoint = required_str(&args, "endpoint")?;
                 let reg = self.state.registry.load_full();
                 let Some(ep) = reg.resolve(endpoint) else {
+                    self.state.metrics.record_tool_call(
+                        "__unknown__",
+                        crate::metrics::OTHER_LABEL,
+                        "endpoint_not_found",
+                    );
                     return Ok(error_result(GatewayError::endpoint_not_found(endpoint)).into());
                 };
                 let input = args.get("input").cloned().unwrap_or_else(|| json!({}));

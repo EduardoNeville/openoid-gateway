@@ -16,6 +16,7 @@ pub struct Config {
     pub limits: LimitsConfig,
     pub mcp: McpConfig,
     pub control: ControlConfig,
+    pub metrics: MetricsConfig,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -143,6 +144,21 @@ impl Default for ControlConfig {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MetricsConfig {
+    /// Prometheus listener bind address; empty disables the listener.
+    pub bind: String,
+}
+
+impl Default for MetricsConfig {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1:9090".into(),
+        }
+    }
+}
+
 impl Config {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let text = std::fs::read_to_string(path)
@@ -160,8 +176,20 @@ impl Config {
             .with_context(|| format!("invalid server.bind {:?}", self.server.bind))
     }
 
+    pub fn metrics_addr(&self) -> anyhow::Result<Option<SocketAddr>> {
+        let raw = self.metrics.bind.trim();
+        if raw.is_empty() {
+            return Ok(None);
+        }
+        let addr = raw
+            .parse()
+            .with_context(|| format!("invalid metrics.bind {:?}", self.metrics.bind))?;
+        Ok(Some(addr))
+    }
+
     pub fn validate(&self) -> anyhow::Result<()> {
         self.bind_addr()?;
+        self.metrics_addr()?;
         let origin = reqwest::Url::parse(&self.server.public_origin).with_context(|| {
             format!(
                 "invalid server.public_origin {:?}",
@@ -342,6 +370,9 @@ public_hosts = ["gateway.openoid.dev"]
 url = "http://openoid:8890"
 request_timeout = "2s"
 catalog_refresh = "30s"
+
+[metrics]
+bind = "127.0.0.1:9090"
 "#;
 
     #[test]
@@ -370,6 +401,7 @@ catalog_refresh = "30s"
         assert_eq!(cfg.control.url, "http://openoid:8890");
         assert_eq!(cfg.control.request_timeout, Duration::from_secs(2));
         assert_eq!(cfg.control.catalog_refresh, Duration::from_secs(30));
+        assert_eq!(cfg.metrics.bind, "127.0.0.1:9090");
         cfg.validate().unwrap();
     }
 
@@ -386,6 +418,7 @@ catalog_refresh = "30s"
         assert!(cfg.mcp.public_hosts.is_empty());
         assert_eq!(cfg.control.request_timeout, Duration::from_secs(2));
         assert_eq!(cfg.control.catalog_refresh, Duration::from_secs(30));
+        assert_eq!(cfg.metrics.bind, "127.0.0.1:9090");
         cfg.validate().unwrap();
     }
 
@@ -454,6 +487,23 @@ catalog_refresh = "30s"
         let mut cfg = Config::default();
         cfg.control.catalog_refresh = Duration::ZERO;
         assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.metrics.bind = "not-an-addr".into();
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn metrics_bind_defaults_and_can_be_disabled() {
+        let cfg = Config::default();
+        assert_eq!(
+            cfg.metrics_addr().unwrap(),
+            Some("127.0.0.1:9090".parse().unwrap())
+        );
+        let mut cfg = Config::default();
+        cfg.metrics.bind = String::new();
+        assert_eq!(cfg.metrics_addr().unwrap(), None);
+        cfg.validate().unwrap();
     }
 
     #[test]

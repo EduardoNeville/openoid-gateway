@@ -39,3 +39,8 @@ catalog_refresh = "30s"
 [mcp]
 # Public Cloudflare/Traefik host plus the tailnet host; localhost is always allowed.
 public_hosts = ["gateway.openoid.dev", "phalanx.tail281a7a.ts.net"]
+
+[metrics]
+# Private Prometheus listener inside the container; bind = "" disables it.
+# Compose publishes it on host loopback only (127.0.0.1:9091:9090), never Traefik.
+bind = "0.0.0.0:9090"

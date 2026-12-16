@@ -16,6 +16,7 @@ use crate::connector::ConnectorCall;
 use crate::control::{ClaimOutcome, ClaimRequest, FinishRequest};
 use crate::errors::{GatewayError, json_response};
 use crate::limits::client_key;
+use crate::metrics;
 use crate::registry::{DiscoverQuery, Endpoint, Exec, Registry};
 use crate::validation;
 
@@ -265,6 +266,24 @@ pub(crate) async fn execute_run(
     headers: Option<&HeaderMap>,
     body_idem_key: Option<&str>,
 ) -> Result<Value, GatewayError> {
+    let result = execute_run_inner(state, endpoint, input, headers, body_idem_key).await;
+    let outcome = match &result {
+        Ok(_) => "ok",
+        Err(err) => err.code.as_str(),
+    };
+    state
+        .metrics
+        .record_tool_call(&endpoint.provider, &endpoint.id, outcome);
+    result
+}
+
+async fn execute_run_inner(
+    state: &AppState,
+    endpoint: &Endpoint,
+    input: Value,
+    headers: Option<&HeaderMap>,
+    body_idem_key: Option<&str>,
+) -> Result<Value, GatewayError> {
     let api_key = headers.and_then(extract_api_key);
     let account_id = match api_key {
         Some(key) => match state.control.auth(&key).await? {
@@ -311,7 +330,18 @@ pub(crate) async fn execute_run(
     };
 
     let result = match &endpoint.exec {
-        Exec::Hosted { .. } | Exec::Native { .. } => state.upstream.run(endpoint, validated).await,
+        Exec::Hosted { .. } | Exec::Native { .. } => {
+            let started = Instant::now();
+            let result = state.upstream.run(endpoint, validated).await;
+            let outcome = match &result {
+                Ok(_) => "ok",
+                Err(err) => err.code.as_str(),
+            };
+            state
+                .metrics
+                .record_upstream("backend", &endpoint.backend, outcome, started.elapsed());
+            result
+        }
         Exec::Connector {
             base_url,
             auth,
@@ -328,11 +358,19 @@ pub(crate) async fn execute_run(
                         input: &validated,
                         credential: credential.as_deref(),
                     };
-                    state
-                        .connector
-                        .execute(&call)
-                        .await
-                        .map_err(GatewayError::from)
+                    let started = Instant::now();
+                    let result = state.connector.execute(&call).await;
+                    let outcome = match &result {
+                        Ok(_) => "ok",
+                        Err(err) => err.code.as_str(),
+                    };
+                    state.metrics.record_upstream(
+                        "connector",
+                        &endpoint.provider,
+                        outcome,
+                        started.elapsed(),
+                    );
+                    result.map_err(GatewayError::from)
                 }
                 Err(err) => Err(err),
             }
@@ -419,9 +457,12 @@ pub async fn run_endpoint(
 ) -> Result<Response, GatewayError> {
     let req = parse_body(body)?;
     let reg = state.registry.load_full();
-    let endpoint = reg
-        .resolve(&req.endpoint)
-        .ok_or_else(|| GatewayError::endpoint_not_found(&req.endpoint))?;
+    let Some(endpoint) = reg.resolve(&req.endpoint) else {
+        state
+            .metrics
+            .record_tool_call("__unknown__", metrics::OTHER_LABEL, "endpoint_not_found");
+        return Err(GatewayError::endpoint_not_found(&req.endpoint));
+    };
     let input = req.input.unwrap_or_else(|| json!({}));
     let body = execute_run(
         &state,
