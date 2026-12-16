@@ -81,9 +81,10 @@ design record is in `/home/eduardoneville/projects/openoid-gateway-plan/`
   runner (`[self-hosted, linux, x64, phalanx]`). `.github/workflows/deploy.yml`
   builds both images **locally** with `docker build` (no GHCR push/pull),
   records the running tag, runs `compose up -d --wait`, health-checks
-  `http://127.0.0.1:8892/health`, and on failure redeploys the previous local
-  tag. `README.md`'s CI/deploy paragraph is stale where it still says the
-  workflow pushes and pulls GHCR images.
+  `http://127.0.0.1:8892/health`, on failure redeploys the previous local
+  tag, and after a healthy deploy runs `scripts/prune-local-images.sh` to bound
+  local `sha-*` tags (current + previous + newest N=5 per repo), dangling
+  images and build cache older than 168h. `README.md` matches this workflow.
 - **Tests** (`gateway/tests/{rest,control,mcp,docs,connector,cors}.rs` plus
   `gateway/tests/common/mod.rs` and in-module unit tests): hermetic — fake
   control server, fake backends and fake connector upstreams bound on
@@ -293,6 +294,21 @@ sealing key; Node-only responsibility). This is verified live; permissions are
 - Acceptance: workflow runs on a successful deploy without removing the
   rollback capability; host tag count is bounded (document N and disk result);
   README deploy description matches the actual workflow.
+- **Status (2026-12-16): implemented in the workflow; live host cleanup
+  pending.** `.github/workflows/deploy.yml` now runs
+  `scripts/prune-local-images.sh` after the health check succeeds (`if:
+  success()`, best effort). Policy: keep `OPENOID_GW_TAG`, the recorded previous
+  rollback tag, and the newest **N=5** `sha-*` tags per
+  `openoid-gateway`/`openoid-servers` repo; remove only older `sha-*` tags in
+  those two repos (never `:latest`/`:manual` or Node's `openoid` images); run
+  `docker image prune -f` (dangling) and `docker builder prune -f --filter
+  until=168h` (build-cache cap: 7 days). The script supports `--dry-run` and
+  `--self-test` (mock `docker` in `PATH`). Decision: do not prune the live host
+  from this PR; the next successful deploy runs the retention step, or the owner
+  can run the script manually (dry-run first) with `OPENOID_GW_TAG` and
+  `PREVIOUS_TAG`. Before state: 48 tags, ~17 GB images + ~17 GB cache; live disk
+  count after cleanup is pending. README's stale GHCR CI/deploy paragraph is
+  fixed.
 
 ### 8. P3 — Decide `/public/v1/*` on the gateway
 
@@ -411,11 +427,13 @@ traffic grows, add a short-lived cache with explicit revocation semantics.
   `127.0.0.1:8892` and tailnet `phalanx.tail281a7a.ts.net` are also available
   for direct checks. Do not edit local cloudflared config or restart it for
   ingress changes.
-- **Disk / images**: images accumulate locally (48 Openoid tags, ~17 GB images
-  + ~17 GB build cache measured). Manual stopgap:
-  `docker image prune -f` for dangling images and remove old `sha-*` tags only
-  after confirming the current and previous rollback tag; item 7 automates
-  this. Keep at least the running tag plus the previous tag for rollback.
+- **Disk / images**: images accumulate locally (before item 7: 48 Openoid
+  tags, ~17 GB images + ~17 GB build cache measured). `deploy.yml` now runs
+  `scripts/prune-local-images.sh` after a healthy deploy, keeping the current
+  tag, the previous rollback tag and the newest N=5 `sha-*` tags per gateway/
+  servers repo, pruning dangling images and build cache older than 168h. For a
+  manual run on the host, dry-run first:
+  `OPENOID_GW_TAG=sha-<current> PREVIOUS_TAG=sha-<previous> bash scripts/prune-local-images.sh --dry-run`.
 
 ## History
 
@@ -437,7 +455,6 @@ traffic grows, add a short-lived cache with explicit revocation semantics.
   remains; PR #22 (`ca31c0f`) stable catalog ETag; PR #24 (`577a575`) local
   build deploy. `openoid-native` (`12ccf75`) is the source of truth for the 49
   native handlers.
-- Known drift to fix when touching docs: `README.md` CI/deploy paragraph still
-  says the workflow pushes and pulls GHCR images; `README.md` also lists provider
+- Known drift to fix when touching docs: `README.md` lists provider
   credentials in the shared env description while the file currently holds
-  `OPENOID_INTERNAL_TOKEN` + `OPENOID_SECRET` (see items 6 and 7).
+  `OPENOID_INTERNAL_TOKEN` + `OPENOID_SECRET` (see item 6).
