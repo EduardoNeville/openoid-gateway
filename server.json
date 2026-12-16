@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "dev.openoid/gateway",
+  "title": "Openoid Gateway",
+  "description": "Openoid: discover, inspect and run thousands of data endpoints via one MCP server.",
+  "version": "0.1.0",
+  "websiteUrl": "https://openoid.dev",
+  "repository": {
+    "url": "https://github.com/EduardoNeville/openoid-gateway",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://gateway.openoid.dev/mcp"
+    }
+  ]
+}
