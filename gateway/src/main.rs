@@ -103,6 +103,22 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
+    let crawler_state = state.clone();
+    let crawler_refresh = state.config.instrumentation.crawler_ip_refresh;
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(crawler_refresh);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticker.tick().await;
+            if let Err(err) = crawler_state.refresh_crawler_ips().await {
+                tracing::warn!(
+                    error = %err,
+                    "crawler ip list refresh failed; UA-only classification remains"
+                );
+            }
+        }
+    });
+
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("binding {addr}"))?;

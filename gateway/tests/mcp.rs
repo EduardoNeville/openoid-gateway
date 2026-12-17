@@ -196,6 +196,48 @@ async fn initialize_is_stateless_and_returns_expected_server_info() {
 }
 
 #[tokio::test]
+async fn initialize_with_client_info_and_crawler_ua_keeps_mcp_flow_intact() {
+    let (url, _fake) = start_gateway(|_| {}).await;
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "Claude Desktop", "version": "9.9.9"}
+        }
+    });
+    let response = client()
+        .post(&url)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header(
+            "user-agent",
+            "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; GPTBot/1.4; +https://openai.com/gptbot",
+        )
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let value: Value = response.json().await.unwrap();
+    assert_eq!(value["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(value["result"]["serverInfo"]["name"], "openoid-gateway");
+    assert!(value["result"]["capabilities"]["tools"].is_object());
+
+    let (status, body) = rpc(&url, None, 2, "tools/list", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let names: Vec<&str> = body["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["discover", "inspect", "run"]);
+}
+
+#[tokio::test]
 async fn tools_list_returns_exactly_discover_inspect_run() {
     let (url, _fake) = start_gateway(|_| {}).await;
     let (status, body) = rpc(&url, None, 2, "tools/list", json!({})).await;

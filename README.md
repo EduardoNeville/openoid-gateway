@@ -282,6 +282,109 @@ All are generated per request from the live merged registry and the configured
 - `GET /.well-known/api-catalog` — RFC 9727 linkset to `/openapi.json`,
   `/SKILL.md`, `/llms.txt` and `<origin>/mcp`
 
+## Demand instrumentation and funnel queries
+
+The gateway emits stable structured events on the existing `RUST_LOG=info`
+tracing pipeline (no new log sink). The MCP spec mandates `MCP-Protocol-Version`,
+not a `User-Agent`, so the only client identity is
+`initialize.params.clientInfo.{name,version}`; the middleware reads it from
+`POST /mcp` without changing the forwarded request or response.
+
+Events and fields:
+
+- `mcp_initialize` — `client_name`, `client_version`, `user_agent`, `crawler`,
+  `crawler_source`, `client_ip`, `path` (`/mcp`).
+- `crawler_hit` — `bot` (`GPTBot`, `OAI-SearchBot`, `ChatGPT-User`,
+  `ClaudeBot`, `Claude-SearchBot`, `Claude-User`, `PerplexityBot`,
+  `Perplexity-User`), `source` (`ua` or `ip`), `method`, `path`,
+  `client_ip`, `user_agent` on non-`/health` public requests.
+- `inference_fetch` — `fetch_kind` (`docs` or `mcp_initialize`), `path`
+  (`/SKILL.md`, `/llms.txt`, `/llms-full.txt`, `/openapi.json`,
+  `/.well-known/*` or `/mcp`), plus `client_name`/`client_version` when known.
+- `discover` — `source` (`rest` or `mcp`), `query`, `provider`,
+  `category`, `tag`, `count`, `endpoint_ids` (JSON array).
+- `inspect` — `source`, `endpoint`, `found`.
+- `run` — `source`, `endpoint`, `provider`, `anonymous` (bool, true without
+  an account), `outcome` (`ok`, `error` or `replay`), `error_code`; request
+  input is never logged.
+
+Crawler hits are classified by case-insensitive UA patterns **or** the published
+crawler IP JSON lists (verified 2026-12): OpenAI
+`https://openai.com/{gptbot,searchbot,chatgpt-user}.json`, Anthropic
+`https://claude.com/crawling/bots.json` (shared by the three Claude bots) and
+Perplexity `https://www.perplexity.ai/{perplexitybot,perplexity-user}.json`.
+The lists are cached in memory, refreshed by `[instrumentation]` config, and
+fail open to the previous prefixes or UA-only classification; refresh failures
+never affect requests. Client IPs use the same trusted-proxy policy as the rate
+limiter (`limits.rs::client_ip`): forwarded headers are trusted only from a
+loopback/private peer.
+
+```toml
+[instrumentation]
+crawler_ip_refresh = "6h"
+crawler_ip_lists = [
+  { name = "GPTBot", url = "https://openai.com/gptbot.json" },
+  { name = "OAI-SearchBot", url = "https://openai.com/searchbot.json" },
+  { name = "ChatGPT-User", url = "https://openai.com/chatgpt-user.json" },
+  { name = "ClaudeBot", url = "https://claude.com/crawling/bots.json" },
+  { name = "Claude-SearchBot", url = "https://claude.com/crawling/bots.json" },
+  { name = "Claude-User", url = "https://claude.com/crawling/bots.json" },
+  { name = "PerplexityBot", url = "https://www.perplexity.ai/perplexitybot.json" },
+  { name = "Perplexity-User", url = "https://www.perplexity.ai/perplexity-user.json" },
+]
+```
+
+These are also the defaults in `src/config.rs` and `deploy/gateway.toml`; set
+`crawler_ip_lists = []` to disable IP classification (UA-only). The container
+logs are text with ANSI color codes, so strip ANSI before filtering (adjust the
+container name from `docker compose -f deploy/docker-compose.yml ps -q gateway`):
+
+```bash
+# Snapshot a window (e.g. last 24h) into a clean log file.
+docker logs --since 24h openoid-gateway-gateway-1 2>&1 \
+  | sed -r 's/\x1B\[[0-9;]*[mK]//g' > /tmp/gateway.log
+
+# Three-stage funnel counts: crawler hit -> inference-time fetch -> /v1/run.
+for e in crawler_hit inference_fetch discover inspect run; do
+  printf '%-16s %s\n' "$e" "$(grep -c "event=\"$e\"" /tmp/gateway.log)"
+done
+
+# Crawler hits by bot and classifier source (ua|ip).
+grep 'event="crawler_hit"' /tmp/gateway.log \
+  | grep -oE 'bot=[^ ]+ source=[^ ]+' | sort | uniq -c
+
+# Inference-time fetches by kind and path.
+grep 'event="inference_fetch"' /tmp/gateway.log \
+  | grep -oE 'fetch_kind=[^ ]+.*path=[^ ]+' | sort | uniq -c
+
+# MCP client identities seen at initialize.
+grep 'event="mcp_initialize"' /tmp/gateway.log \
+  | grep -oE 'client_name=.* client_version=[^ ]+' | sort | uniq -c
+
+# Runs by provider, anonymous flag, outcome and error code.
+grep 'event="run"' /tmp/gateway.log \
+  | grep -oE 'provider=[^ ]+ anonymous=[^ ]+ outcome=[^ ]+ error_code=[^ ]*' | sort | uniq -c
+
+# "Discovered but never ran": endpoint ids from discover minus run endpoints.
+grep 'event="discover"' /tmp/gateway.log \
+  | sed -n 's/.*endpoint_ids=\[\(.*\)\]/\1/p' \
+  | tr ',' '\n' | tr -d '" ' | sed '/^$/d' | sort -u > /tmp/discovered.txt
+grep 'event="run"' /tmp/gateway.log \
+  | grep -oE 'endpoint=[^ ]+' | cut -d= -f2- | sort -u > /tmp/ran.txt
+comm -23 /tmp/discovered.txt /tmp/ran.txt > /tmp/discovered-never-ran.txt
+wc -l /tmp/discovered.txt /tmp/ran.txt /tmp/discovered-never-ran.txt
+
+# Same discovered set via jq (endpoint_ids is a JSON array field).
+grep 'event="discover"' /tmp/gateway.log \
+  | sed -n 's/.*endpoint_ids=\(\[.*\]\)/\1/p' | jq -r '.[]' | sort -u
+```
+
+The prompt battery (30 prompts x >=10 runs x 2 models, binary judge,
+tool-enabled/tool-disabled arms) and citation-to-invocation study methodology
+live in [`docs/prompt-battery.md`](docs/prompt-battery.md). They were **not
+executed in issue #32**: they need paid model API credentials and are an owner
+action; no baseline numbers are committed.
+
 ## CI, deploy and the tailnet
 
 Both workflows run on the self-hosted runner `phalanx-EduardoNeville-openoid-gateway`

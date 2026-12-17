@@ -4,6 +4,7 @@ pub mod connector;
 pub mod control;
 pub mod docs;
 pub mod errors;
+pub mod instrumentation;
 pub mod limits;
 pub mod mcp;
 pub mod registry;
@@ -29,6 +30,7 @@ use tower_http::trace::TraceLayer;
 use crate::config::Config;
 use crate::connector::Connector;
 use crate::control::{CatalogFetch, Control};
+use crate::instrumentation::CrawlerIpStore;
 use crate::limits::RateLimiter;
 use crate::registry::Registry;
 use crate::upstream::Upstream;
@@ -43,6 +45,7 @@ pub struct AppState {
     pub connector: Connector,
     pub upstream: Upstream,
     pub limiter: RateLimiter,
+    pub crawler_ips: CrawlerIpStore,
     pub started_at: Instant,
 }
 
@@ -78,6 +81,7 @@ impl AppState {
             config.limits.rate_limit_burst,
         );
         let control = Control::new(&config.control)?;
+        let crawler_ips = CrawlerIpStore::new()?;
         let hosted = registry.clone();
         Ok(Arc::new(Self {
             config,
@@ -87,6 +91,7 @@ impl AppState {
             connector,
             upstream,
             limiter,
+            crawler_ips,
             started_at: Instant::now(),
         }))
     }
@@ -115,6 +120,14 @@ impl AppState {
                 Ok(())
             }
         }
+    }
+
+    /// Refreshes the published crawler IP lists; failures leave the previous
+    /// prefixes (or UA-only classification) in place.
+    pub async fn refresh_crawler_ips(&self) -> anyhow::Result<()> {
+        self.crawler_ips
+            .refresh(&self.config.instrumentation.crawler_ip_lists)
+            .await
     }
 
     /// Probes every backend's `GET /health` concurrently and flips up/down state.
@@ -196,6 +209,10 @@ pub fn app(state: Arc<AppState>) -> Router {
         .layer(middleware::from_fn_with_state(
             state.clone(),
             rest::rate_limit_middleware,
+        ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            instrumentation::middleware,
         ))
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(TimeoutLayer::with_status_code(

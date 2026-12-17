@@ -113,7 +113,11 @@ fn forwarded_client(headers: &HeaderMap) -> Option<IpAddr> {
 /// behind Cloudflare), then the right-most untrusted `X-Forwarded-For` hop,
 /// else the peer itself. Values from a public peer, or malformed values, fall
 /// back to the peer; the left-most XFF hop is never trusted on its own.
-pub fn client_key(headers: &HeaderMap, peer: Option<IpAddr>, limits: &LimitsConfig) -> String {
+pub fn client_ip(
+    headers: &HeaderMap,
+    peer: Option<IpAddr>,
+    limits: &LimitsConfig,
+) -> Option<IpAddr> {
     if let Some(peer_ip) = peer
         && is_trusted_peer(peer_ip)
     {
@@ -124,16 +128,21 @@ pub fn client_key(headers: &HeaderMap, peer: Option<IpAddr>, limits: &LimitsConf
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.trim().parse::<IpAddr>().ok())
             {
-                return ip.to_string();
+                return Some(ip);
             }
         }
         if limits.trust_forwarded_for
             && let Some(ip) = forwarded_client(headers)
         {
-            return ip.to_string();
+            return Some(ip);
         }
     }
-    peer.map(|ip| ip.to_string())
+    peer
+}
+
+pub fn client_key(headers: &HeaderMap, peer: Option<IpAddr>, limits: &LimitsConfig) -> String {
+    client_ip(headers, peer, limits)
+        .map(|ip| ip.to_string())
         .unwrap_or_else(|| "unknown".to_string())
 }
 
