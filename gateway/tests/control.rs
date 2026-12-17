@@ -341,6 +341,107 @@ async fn free_hosted_anonymous_claims_null_account_and_finishes() {
 }
 
 #[tokio::test]
+async fn per_account_limit_blocks_one_account_and_not_another_before_claim() {
+    let h = harness_with(true, |c| {
+        c.limits.per_account_rate_limit_per_min = 60;
+        c.limits.per_account_rate_limit_burst = 2;
+    })
+    .await;
+    h.control.add_account("key_a", "acct_a");
+    h.control.add_account("key_b", "acct_b");
+    let auth_a = [("authorization", "Bearer key_a")];
+    let auth_b = [("authorization", "Bearer key_b")];
+
+    for _ in 0..2 {
+        let (status, _, body) = run(
+            &h.router,
+            "nasdaq--get_stock_quote",
+            json!({"symbol": "AAPL"}),
+            &auth_a,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "ok");
+    }
+    assert_eq!(h.control.claims().len(), 2);
+    assert_eq!(h.control.finishes().len(), 2);
+    assert_eq!(h.fake.total_hits(), 2);
+
+    // Third run for account A is 429 before validation/claim/execution/finish.
+    let (status, headers, body) = run(
+        &h.router,
+        "nasdaq--get_stock_quote",
+        json!({"symbol": "AAPL"}),
+        &auth_a,
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(body["error"]["code"], "rate_limited");
+    assert_eq!(headers.get(header::RETRY_AFTER).unwrap(), "1");
+    assert_eq!(h.control.claims().len(), 2);
+    assert_eq!(h.control.finishes().len(), 2);
+    assert_eq!(h.fake.total_hits(), 2);
+
+    // Account B has its own bucket and still runs.
+    let (status, _, body) = run(
+        &h.router,
+        "nasdaq--get_stock_quote",
+        json!({"symbol": "AAPL"}),
+        &auth_b,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "ok");
+    assert_eq!(h.control.claims().len(), 3);
+    assert_eq!(h.control.claims()[2]["account_id"], "acct_b");
+    assert_eq!(h.control.finishes().len(), 3);
+    assert_eq!(h.fake.total_hits(), 3);
+}
+
+#[tokio::test]
+async fn keyless_anonymous_runs_are_bounded_only_by_the_per_ip_limit() {
+    let h = harness_with(true, |c| {
+        c.limits.rate_limit_per_min = 120;
+        c.limits.rate_limit_burst = 2;
+        c.limits.per_account_rate_limit_per_min = 60;
+        c.limits.per_account_rate_limit_burst = 1;
+    })
+    .await;
+
+    // Anonymous calls have no account bucket: the per-account burst of 1 does
+    // not apply, so two keyless runs pass under the per-IP burst of 2.
+    for _ in 0..2 {
+        let (status, _, body) = run(
+            &h.router,
+            "nasdaq--get_stock_quote",
+            json!({"symbol": "AAPL"}),
+            &[],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "ok");
+    }
+    assert_eq!(h.control.claims().len(), 2);
+    assert_eq!(h.control.finishes().len(), 2);
+    assert_eq!(h.fake.total_hits(), 2);
+
+    // The third keyless run is 429 from the per-IP middleware, before claim.
+    let (status, headers, body) = run(
+        &h.router,
+        "nasdaq--get_stock_quote",
+        json!({"symbol": "AAPL"}),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(body["error"]["code"], "rate_limited");
+    assert_eq!(headers.get(header::RETRY_AFTER).unwrap(), "1");
+    assert_eq!(h.control.claims().len(), 2);
+    assert_eq!(h.control.finishes().len(), 2);
+    assert_eq!(h.fake.total_hits(), 2);
+}
+
+#[tokio::test]
 async fn paid_connector_requires_key_and_auths_before_execution() {
     let h = harness().await;
     h.control.add_account("ok_key", "acct_1");

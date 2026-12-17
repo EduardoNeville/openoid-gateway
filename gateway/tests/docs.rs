@@ -76,6 +76,10 @@ async fn skill_md_is_generated_from_the_live_registry() {
     assert!(body.contains("POST https://openoid.dev/v1/provider-keys"));
     assert!(body.contains("Authorization: Bearer"));
     assert!(body.contains("provider_not_configured"));
+    assert!(body.contains("120 req/min per IP (burst 40)"));
+    assert!(body.contains("300 req/min with a burst of 60 per account"));
+    assert!(body.contains("Anonymous calls are bounded only by the per-IP burst"));
+    assert!(body.contains("no long-window anonymous quota"));
     // No 151-row provider table and no per-endpoint schema in the skill.
     assert!(!body.lines().any(|l| l.starts_with("| `")));
     assert!(!body.contains("input_schema\":"));
@@ -121,6 +125,10 @@ async fn llms_txt_and_full_share_the_docs_shape() {
         "`discover`, `inspect`, `run`",
         "https://gateway.openoid.dev/openapi.json",
         "`nasdaq` (20 tools)",
+        "120 req/min per IP with a burst of 40",
+        "300 req/min with a burst of 60 per account",
+        "the per-IP burst is the only anonymous limit",
+        "no long-window anonymous quota",
     ] {
         assert!(txt.contains(needle), "llms.txt missing {needle:?}");
     }

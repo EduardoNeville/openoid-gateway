@@ -25,6 +25,13 @@ open_for = "15s"
 max_body_bytes = 1048576
 rate_limit_per_min = 120
 rate_limit_burst = 40
+# Per-account bucket for authenticated callers (account_id from /internal/auth),
+# enforced after auth before validation/claim/execution; keys of one account
+# share one bucket. Set both to 0 to disable per-account limits. Keyless
+# anonymous calls use only the per-IP bucket above; there is no long-window
+# anonymous quota.
+per_account_rate_limit_per_min = 300
+per_account_rate_limit_burst = 60
 # Client-IP headers trusted in order only when the TCP peer is loopback/private
 # (cloudflared -> Traefik -> gateway on the docker network). X-Forwarded-For
 # falls back to its right-most untrusted hop; public peers use the peer itself.

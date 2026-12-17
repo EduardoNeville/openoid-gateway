@@ -72,6 +72,20 @@ fn one_line(text: &str, max_chars: usize) -> String {
     cut
 }
 
+fn account_limit_text(config: &Config) -> String {
+    if config.limits.per_account_rate_limit_per_min == 0
+        && config.limits.per_account_rate_limit_burst == 0
+    {
+        "authenticated accounts have no separate per-account limit".into()
+    } else {
+        format!(
+            "authenticated accounts also get {} req/min with a burst of {} per account",
+            config.limits.per_account_rate_limit_per_min,
+            config.limits.per_account_rate_limit_burst
+        )
+    }
+}
+
 fn provider_count(reg: &Registry, id: &str) -> usize {
     reg.endpoints.iter().filter(|e| e.provider == id).count()
 }
@@ -200,6 +214,13 @@ pub fn render_skill_md(reg: &Registry, config: &Config) -> String {
         "  `provider_not_configured`, 429 `rate_limited`, 503 `upstream_unavailable`,"
     );
     let _ = writeln!(out, "  504 `upstream_timeout`.");
+    let _ = writeln!(
+        out,
+        "- Rate limits: {} req/min per IP (burst {}) for every caller; {}. Anonymous calls are bounded only by the per-IP burst; there is no long-window anonymous quota.",
+        config.limits.rate_limit_per_min,
+        config.limits.rate_limit_burst,
+        account_limit_text(config)
+    );
     let _ = writeln!(out);
     let _ = writeln!(out, "## Providers");
     let _ = writeln!(out);
@@ -377,8 +398,14 @@ pub fn render_llms_txt(reg: &Registry, config: &Config) -> String {
     );
     let _ = writeln!(
         out,
-        "- Rate limits: {} req/min per IP with a burst of {}.",
-        config.limits.rate_limit_per_min, config.limits.rate_limit_burst
+        "- Rate limits: {} req/min per IP with a burst of {} for every caller (anonymous and keyed); {}.",
+        config.limits.rate_limit_per_min,
+        config.limits.rate_limit_burst,
+        account_limit_text(config)
+    );
+    let _ = writeln!(
+        out,
+        "- Anonymous policy: free endpoints are keyless and anonymous; the per-IP burst is the only anonymous limit and there is no long-window anonymous quota."
     );
     let _ = writeln!(
         out,
@@ -538,7 +565,7 @@ pub fn render_openapi(reg: &Registry, config: &Config) -> Value {
                     "200": { "description": "{run_id, status, endpoint, cost_micros, cost_usd, elapsed_ms, output}" },
                     "400": { "description": "invalid_input with details.issues", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
                     "422": { "description": "backend handler error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-                    "429": { "description": "rate_limited or upstream_rate_limited", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+                    "429": { "description": "rate_limited (per-IP or per-account) or upstream_rate_limited", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
                     "502": { "description": "upstream_error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
                     "503": { "description": "upstream_unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
                     "504": { "description": "upstream_timeout", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
