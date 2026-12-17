@@ -119,7 +119,7 @@ Node snapshot are covered without startup enumeration. Keys under `[connector]`:
 | `docs/mcp-review-criteria.md` | MCP directory review-criteria checklist mapped to this implementation (submissions #28/#31) |
 | `deploy/Dockerfile.servers` | one image `ghcr.io/eduardoneville/openoid-servers` for all 15 Node backends |
 | `deploy/Dockerfile.gateway` | the gateway image: multi-stage `rust:1-slim` build, `debian:trixie-slim` runtime, CA certs copied from the builder, non-root uid 10001, `--healthcheck` |
-| `deploy/gateway.toml` | the production config baked into the image at `/etc/openoid/gateway.toml` (keys match `gateway/src/config.rs`, including `[control]`) |
+| `deploy/gateway.toml` | the production config baked into the image at `/etc/openoid/gateway.toml` (keys match `gateway/src/config.rs`, including `[control]` and `[metrics]`) |
 | `deploy/servers.json` | backend name -> `http://<compose-service>:8080` (15 entries incl. `openoid-native`) |
 | `deploy/docker-compose.yml` | 16 services: 14 backends + `openoid-native` on the private `openoid-gw-net` (192m/0.5 cpu each) plus `gateway` on `openoid-gw-net` + `proxy-net` (256m/1.0 cpu, `127.0.0.1:8892:8892`, Traefik labels for `gateway.openoid.dev`) |
 
@@ -186,7 +186,9 @@ a 503 `upstream_unavailable` on `/v1/run`, not a failed gateway start; if Node
 is unreachable at boot the gateway warns and serves the hosted-only catalog
 until the first successful refresh. It publishes only `127.0.0.1:8892` on the
 host (host curl / `tailscale serve`); Traefik routes
-`gateway.openoid.dev` over `proxy-net`.
+`gateway.openoid.dev` over `proxy-net`. The private Prometheus listener is
+published separately on host loopback `127.0.0.1:9091:9090` and is not on the
+Traefik router (see [Observability and alerting](#observability-and-alerting)).
 
 ## Run the gateway locally
 
@@ -480,6 +482,68 @@ tool-enabled/tool-disabled arms) and citation-to-invocation study methodology
 live in [`docs/prompt-battery.md`](docs/prompt-battery.md). They were **not
 executed in issue #32**: they need paid model API credentials and are an owner
 action; no baseline numbers are committed.
+
+## Observability and alerting
+
+`GET /metrics` serves Prometheus text exposition (`text/plain; version=0.0.4`)
+from a **separate private listener** configured by `[metrics] bind` in
+`gateway.toml` (default `127.0.0.1:9090`; an empty `bind` disables it). It is
+not part of the public `app()` router, has no Traefik route, and is never
+reachable via `gateway.openoid.dev` or the tailnet host. In production the
+container listens on `0.0.0.0:9090` and compose publishes it on host loopback
+only as `127.0.0.1:9091:9090`:
+
+```bash
+# Host (production compose): scrape the loopback-published port
+curl -s http://127.0.0.1:9091/metrics
+# Local cargo run with the default config:
+curl -s http://127.0.0.1:9090/metrics
+```
+
+Metric names, labels and meaning:
+
+| metric | labels | type | meaning |
+| --- | --- | --- | --- |
+| `openoid_gateway_http_requests_total` | `route`, `status` | counter | Public HTTP requests by bounded route (`/v1/discover`, `/v1/inspect`, `/v1/run`, `/mcp`, `/health`, `/registry.json`, `/SKILL.md`, `/llms.txt`, `/openapi.json`, `/.well-known/*`; unknown paths use `__other__`; raw endpoint ids never appear) and status code |
+| `openoid_gateway_tool_calls_total` | `provider`, `endpoint`, `outcome` | counter | Endpoint executions from REST `/v1/run` and MCP `run_read`/`run_write` (shared `execute_run` path); `outcome` is `ok` or the gateway error code (`invalid_input`, `unauthorized`, `upstream_error`, `upstream_timeout`, `upstream_unavailable`, connector codes, ...) |
+| `openoid_gateway_upstream_requests_total` | `kind`, `target`, `outcome` | counter | Outbound execution attempts: `kind="backend"` targets a backend name from `servers.json`; `kind="connector"` targets a provider id |
+| `openoid_gateway_upstream_request_duration_seconds` | `kind`, `target` (+ `le`) | histogram | Outbound backend/connector execution duration with Prometheus buckets (`_bucket`, `_sum`, `_count`) |
+| `openoid_gateway_breaker_state` | `kind`, `name` | gauge | Circuit breaker state (`0` closed, `1` half-open, `2` open). Backend breakers are read live from `Upstream`; connector provider breakers are read live from `Connector` per-provider state |
+| `openoid_gateway_registry_endpoints` | — | gauge | Current merged registry endpoint count (updated at boot and on catalog refresh) |
+| `openoid_gateway_registry_providers` | — | gauge | Current merged registry provider count (updated at boot and on catalog refresh) |
+| `openoid_gateway_catalog_refresh_failures_total` | — | counter | Failed control-plane `GET /internal/catalog` refreshes (including initial fetch failure) |
+| `openoid_gateway_catalog_last_success_timestamp_seconds` | — | gauge | Unix timestamp of the last successful catalog refresh (`0` if never succeeded; age = `time() - metric`) |
+
+**Cardinality budget:** the live catalog has ~4,388 endpoints across ~151
+providers, so the `endpoint` label of `tool_calls_total` is capped at **256
+distinct endpoint ids** per process. Once 256 ids have been seen, new ids are
+bucketed under `endpoint="__other__"` (the `provider` label is always kept, and
+unknown endpoint lookups use `provider="__unknown__"` and
+`endpoint="__other__"`). HTTP `route` labels use the fixed normalised set above
+with `__other__` for anything else, so arbitrary paths and endpoint ids cannot
+create unbounded series. `kind` is only `backend` or `connector`; connector
+`target` is bounded by catalog provider ids; `outcome` is `ok` or a gateway
+error code. Logs remain text `tracing` filtered by `RUST_LOG`; a JSON log
+output mode is not implemented.
+
+Alert ideas (Prometheus/Alertmanager):
+
+- **Backend down:** `GET /health` shows `backends.down > 0` (also logged as
+  `backend health changed up=false`); scrape `openoid_gateway_breaker_state`
+  for a per-backend view.
+- **Breaker open:** `openoid_gateway_breaker_state == 2` for a backend or connector provider sustained for > 1 minute.
+- **5xx rate:** rate of `openoid_gateway_http_requests_total{status=~"5.."}`
+  divided by all requests > threshold for 5 minutes, or a spike in
+  `openoid_gateway_upstream_requests_total{outcome=~"upstream_.*|timeout"}`.
+- **Catalog refresh failures / stale snapshot:**
+  `increase(openoid_gateway_catalog_refresh_failures_total[10m]) > 0` or
+  `time() - openoid_gateway_catalog_last_success_timestamp_seconds > 120`
+  (also alert when it is `0` after boot).
+- **Connector saturation:** spike in
+  `openoid_gateway_http_requests_total{route="/v1/run",status="503"}` or
+  `openoid_gateway_tool_calls_total{outcome="upstream_unavailable"}` or
+  `openoid_gateway_breaker_state{kind="connector",name="<provider>"} == 2`; the
+  per-provider connector cap/breaker is enforced in `connector.rs`.
 
 ## CI, deploy and the tailnet
 

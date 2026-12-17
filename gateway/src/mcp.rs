@@ -321,6 +321,11 @@ impl ServerHandler for GatewayMcp {
                         "error",
                         "endpoint_not_found",
                     );
+                    self.state.metrics.record_tool_call(
+                        "__unknown__",
+                        crate::metrics::OTHER_LABEL,
+                        "endpoint_not_found",
+                    );
                     return Ok(error_result(GatewayError::endpoint_not_found(endpoint)).into());
                 };
                 if ep.is_read_only() != want_read_only {

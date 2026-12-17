@@ -18,6 +18,7 @@ pub struct Config {
     pub mcp: McpConfig,
     pub control: ControlConfig,
     pub instrumentation: InstrumentationConfig,
+    pub metrics: MetricsConfig,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -222,6 +223,21 @@ fn default_crawler_ip_lists() -> Vec<CrawlerIpListConfig> {
         .collect()
 }
 
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MetricsConfig {
+    /// Prometheus listener bind address; empty disables the listener.
+    pub bind: String,
+}
+
+impl Default for MetricsConfig {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1:9090".into(),
+        }
+    }
+}
+
 impl Config {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let text = std::fs::read_to_string(path)
@@ -239,8 +255,20 @@ impl Config {
             .with_context(|| format!("invalid server.bind {:?}", self.server.bind))
     }
 
+    pub fn metrics_addr(&self) -> anyhow::Result<Option<SocketAddr>> {
+        let raw = self.metrics.bind.trim();
+        if raw.is_empty() {
+            return Ok(None);
+        }
+        let addr = raw
+            .parse()
+            .with_context(|| format!("invalid metrics.bind {:?}", self.metrics.bind))?;
+        Ok(Some(addr))
+    }
+
     pub fn validate(&self) -> anyhow::Result<()> {
         self.bind_addr()?;
+        self.metrics_addr()?;
         let origin = reqwest::Url::parse(&self.server.public_origin).with_context(|| {
             format!(
                 "invalid server.public_origin {:?}",
@@ -467,6 +495,9 @@ catalog_refresh = "30s"
 [instrumentation]
 crawler_ip_lists = [{ name = "GPTBot", url = "https://openai.com/gptbot.json" }]
 crawler_ip_refresh = "1h"
+
+[metrics]
+bind = "127.0.0.1:9090"
 "#;
 
     #[test]
@@ -510,6 +541,7 @@ crawler_ip_refresh = "1h"
             cfg.instrumentation.crawler_ip_refresh,
             Duration::from_secs(3600)
         );
+        assert_eq!(cfg.metrics.bind, "127.0.0.1:9090");
         cfg.validate().unwrap();
     }
 
@@ -536,6 +568,7 @@ crawler_ip_refresh = "1h"
             cfg.instrumentation.crawler_ip_refresh,
             Duration::from_secs(6 * 3600)
         );
+        assert_eq!(cfg.metrics.bind, "127.0.0.1:9090");
         cfg.validate().unwrap();
     }
 
@@ -656,12 +689,30 @@ crawler_ip_refresh = "1h"
         let mut cfg = Config::default();
         cfg.instrumentation.crawler_ip_lists[0].url = "ftp://example.com/bots.json".into();
         assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.metrics.bind = "not-an-addr".into();
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn metrics_bind_defaults_and_can_be_disabled() {
+        let cfg = Config::default();
+        assert_eq!(
+            cfg.metrics_addr().unwrap(),
+            Some("127.0.0.1:9090".parse().unwrap())
+        );
+        let mut cfg = Config::default();
+        cfg.metrics.bind = String::new();
+        assert_eq!(cfg.metrics_addr().unwrap(), None);
+        cfg.validate().unwrap();
     }
 
     #[test]
     fn deploy_config_parses_and_validates() {
         let cfg: Config = toml::from_str(include_str!("../../deploy/gateway.toml")).unwrap();
         assert_eq!(cfg.instrumentation.crawler_ip_lists.len(), 8);
+        assert_eq!(cfg.metrics.bind, "0.0.0.0:9090");
         cfg.validate().unwrap();
     }
 

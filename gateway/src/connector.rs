@@ -170,6 +170,16 @@ impl Connector {
             .clone()
     }
 
+    /// Current circuit breaker state for every provider that has handled a run.
+    pub fn provider_breakers(&self) -> Vec<(String, BreakerStatus)> {
+        self.providers
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, state)| (id.clone(), state.breaker.status()))
+            .collect()
+    }
+
     pub async fn execute(&self, call: &ConnectorCall<'_>) -> Result<Value, GatewayError> {
         // Config and spec validation never touch the upstream: they neither
         // consume a provider slot nor count toward the breaker.

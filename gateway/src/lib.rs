@@ -7,6 +7,7 @@ pub mod errors;
 pub mod instrumentation;
 pub mod limits;
 pub mod mcp;
+pub mod metrics;
 pub mod registry;
 pub mod rest;
 pub mod upstream;
@@ -48,6 +49,7 @@ pub struct AppState {
     /// Per-account bucket keyed by the `account_id` resolved from auth.
     pub account_limiter: RateLimiter,
     pub crawler_ips: CrawlerIpStore,
+    pub metrics: metrics::Metrics,
     pub started_at: Instant,
 }
 
@@ -88,6 +90,8 @@ impl AppState {
         );
         let control = Control::new(&config.control)?;
         let crawler_ips = CrawlerIpStore::new()?;
+        let metrics = metrics::Metrics::new();
+        metrics.set_registry_counts(registry.endpoints.len(), registry.providers.len());
         let hosted = registry.clone();
         Ok(Arc::new(Self {
             config,
@@ -99,6 +103,7 @@ impl AppState {
             limiter,
             account_limiter,
             crawler_ips,
+            metrics,
             started_at: Instant::now(),
         }))
     }
@@ -109,8 +114,18 @@ impl AppState {
         &self,
         etag: &mut Option<String>,
     ) -> Result<(), crate::errors::GatewayError> {
-        match self.control.catalog(etag.as_deref()).await? {
-            CatalogFetch::NotModified => Ok(()),
+        let fetch = match self.control.catalog(etag.as_deref()).await {
+            Ok(fetch) => fetch,
+            Err(err) => {
+                self.metrics.record_catalog_refresh_failure();
+                return Err(err);
+            }
+        };
+        match fetch {
+            CatalogFetch::NotModified => {
+                self.metrics.record_catalog_refresh_success();
+                Ok(())
+            }
             CatalogFetch::Updated {
                 etag: new_etag,
                 snapshot,
@@ -122,8 +137,11 @@ impl AppState {
                     version = snapshot.version.as_deref().unwrap_or(""),
                     "catalog snapshot merged"
                 );
+                self.metrics
+                    .set_registry_counts(merged.endpoints.len(), merged.providers.len());
                 self.registry.store(Arc::new(merged));
                 *etag = new_etag;
+                self.metrics.record_catalog_refresh_success();
                 Ok(())
             }
         }
@@ -226,5 +244,9 @@ pub fn app(state: Arc<AppState>) -> Router {
         .layer(PropagateRequestIdLayer::x_request_id())
         .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
         .layer(TraceLayer::new_for_http())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            metrics::http_metrics_middleware,
+        ))
         .with_state(state)
 }

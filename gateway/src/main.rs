@@ -6,6 +6,7 @@ use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
 use openoid_gateway::config::Config;
+use openoid_gateway::metrics::metrics_app;
 use openoid_gateway::registry::Registry;
 use openoid_gateway::{AppState, app};
 
@@ -118,6 +119,19 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     });
+
+    if let Some(metrics_addr) = state.config.metrics_addr()? {
+        let metrics_listener = tokio::net::TcpListener::bind(metrics_addr)
+            .await
+            .with_context(|| format!("binding metrics listener {metrics_addr}"))?;
+        let metrics_state = state.clone();
+        tracing::info!(%metrics_addr, "metrics listening");
+        tokio::spawn(async move {
+            if let Err(err) = axum::serve(metrics_listener, metrics_app(metrics_state)).await {
+                tracing::error!(error = %err, "metrics server failed");
+            }
+        });
+    }
 
     let listener = tokio::net::TcpListener::bind(addr)
         .await

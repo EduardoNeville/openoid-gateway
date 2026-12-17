@@ -43,6 +43,7 @@ services:
       - /home/eduardoneville/.config/openoid-shared/env
     ports:
       - "127.0.0.1:8892:8892" # loopback only: host curl + tailscale serve; never 0.0.0.0
+      - "127.0.0.1:9091:9090" # Prometheus scrape, host loopback only; Traefik only routes 8892
     networks: [gw-net, proxy-net]
     labels:
       - "traefik.enable=true"

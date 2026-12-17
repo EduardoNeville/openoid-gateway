@@ -66,3 +66,8 @@ crawler_ip_lists = [
   { name = "PerplexityBot", url = "https://www.perplexity.ai/perplexitybot.json" },
   { name = "Perplexity-User", url = "https://www.perplexity.ai/perplexity-user.json" },
 ]
+
+[metrics]
+# Private Prometheus listener inside the container; bind = "" disables it.
+# Compose publishes it on host loopback only (127.0.0.1:9091:9090), never Traefik.
+bind = "0.0.0.0:9090"
