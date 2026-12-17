@@ -416,11 +416,9 @@ async fn connector_runs_are_labelled_per_provider() {
     let merged = hosted.with_snapshot(&snapshot);
     let mut config = Config::default();
     common::configure_control(&mut config, &control_url);
-    let connector = Connector::with_allow_private_for_tests(
-        Duration::from_secs(5),
-        config.connector.clone(),
-    )
-    .unwrap();
+    let connector =
+        Connector::with_allow_private_for_tests(Duration::from_secs(5), config.connector.clone())
+            .unwrap();
     let state = AppState::new_with_connector(config, merged, connector).unwrap();
     let router = app(state.clone());
 

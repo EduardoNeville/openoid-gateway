@@ -387,6 +387,7 @@ async fn start_gateway_connector() -> (String, Arc<FakeBackend>, Arc<common::Fak
     common::configure_control(&mut config, &control_url);
     let connector = openoid_gateway::connector::Connector::with_allow_private_for_tests(
         config.upstream.request_timeout,
+        config.connector.clone(),
     )
     .unwrap();
     let state = AppState::new_with_connector(config, merged, connector).unwrap();

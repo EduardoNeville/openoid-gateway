@@ -368,7 +368,10 @@ mod tests {
     fn normalize_route_bounds_unknown_and_dynamic_paths() {
         assert_eq!(normalize_route("/v1/run"), "/v1/run");
         assert_eq!(normalize_route("/mcp"), "/mcp");
-        assert_eq!(normalize_route("/public/v1/endpoints/acme--get_thing"), OTHER_LABEL);
+        assert_eq!(
+            normalize_route("/public/v1/endpoints/acme--get_thing"),
+            OTHER_LABEL
+        );
         assert_eq!(normalize_route("/acme--get_thing"), OTHER_LABEL);
     }
 
