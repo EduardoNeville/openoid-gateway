@@ -263,6 +263,14 @@ Or in a project `.mcp.json` (or `.claude.json`):
 { "mcpServers": { "openoid": { "type": "http", "url": "https://gateway.openoid.dev/mcp" } } }
 ```
 
+Official MCP Registry metadata is prepared in [`server.json`](server.json)
+(`dev.openoid/gateway`, streamable-http at `https://gateway.openoid.dev/mcp`);
+it is published by the owner, not from automation. The DNS-proof and
+`mcp-publisher` runbook, aggregator pickup checklist, 30-day watch log and
+subregistry notes are in [`docs/mcp-registry.md`](docs/mcp-registry.md). The
+registry feeds aggregators such as PulseMCP; Claude and ChatGPT directories do
+not ingest it.
+
 ## Generated docs
 
 All are generated per request from the live merged registry and the configured
