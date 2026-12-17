@@ -268,7 +268,19 @@ endpoints score on name/description/tags/id/category only.
   (keyword/alias +2 word-bounded matches) stays unchanged; a fixture test
   proves a connector/native query ranks as expected.
 
-### 6. P3 — Secret least-privilege split (gateway side)
+### 6. P3 — Secret least-privilege split (gateway side) — repo-side ready; live host split pending owner
+
+**Status (2026-12-16):** Gateway repo-side is ready: README Secrets documents
+the two-file split and the owner checklist, and `deploy/docker-compose.yml`
+notes that the gateway only needs `OPENOID_INTERNAL_TOKEN` plus connector
+provider credentials from the shared file. The live host acceptance (`docker
+exec openoid-gateway-gateway-1 env` shows no `OPENOID_SECRET`; gateway still
+starts, `/health` and catalog refresh still work) requires the operator action
+in openoid lane item 3 (create `/home/eduardoneville/.config/openoid-secret/env`
+with the same value, add it as a second `env_file` on the `openoid` service
+only, remove `OPENOID_SECRET` from the shared env, recreate containers) and was
+not performed here because host env files and containers must not be modified
+by the gateway lane.
 
 `deploy/docker-compose.yml` attaches
 `/home/eduardoneville/.config/openoid-shared/env` to the gateway. That file
