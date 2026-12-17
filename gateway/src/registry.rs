@@ -133,6 +133,10 @@ pub struct SnapshotEndpoint {
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
     pub price_micros: i64,
     #[serde(default)]
     pub free: bool,
@@ -275,7 +279,9 @@ impl Registry {
     }
 
     /// Merges a live control-plane snapshot into the hosted registry. Hosted
-    /// entries win on id collisions; snapshot rows carry no aliases.
+    /// entries win on id collisions; snapshot rows keep their own optional
+    /// discovery metadata (trimmed, blanks dropped) and only hosted rows
+    /// populate `by_alias`.
     pub fn with_snapshot(&self, snapshot: &CatalogSnapshot) -> Self {
         let mut providers = self.providers.clone();
         let mut provider_ids: HashSet<String> = providers.iter().map(|p| p.id.clone()).collect();
@@ -336,8 +342,8 @@ impl Registry {
                 description: ep.description.clone(),
                 category: ep.category.clone(),
                 tags: ep.tags.clone(),
-                keywords: Vec::new(),
-                aliases: Vec::new(),
+                keywords: clean_metadata(&ep.keywords),
+                aliases: clean_metadata(&ep.aliases),
                 price_micros: ep.price_micros,
                 input_schema: ep.input_schema.clone(),
                 free: ep.free,
@@ -509,6 +515,15 @@ impl Registry {
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
     value.filter(|s| !s.is_empty())
+}
+
+fn clean_metadata(values: &[String]) -> Vec<String> {
+    values
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 fn is_stopword(token: &str) -> bool {
@@ -878,8 +893,8 @@ mod tests {
         let connector = merged.resolve("acme--get_thing").unwrap();
         assert!(!connector.is_free());
         assert_eq!(connector.price_micros, 1000);
-        assert!(connector.keywords.is_empty());
-        assert!(connector.aliases.is_empty());
+        assert_eq!(connector.keywords, vec!["widget", "sprocket"]);
+        assert_eq!(connector.aliases, vec!["widget", "gizmo"]);
         match &connector.exec {
             Exec::Connector {
                 base_url,
@@ -897,6 +912,8 @@ mod tests {
         let native = merged.resolve("nativeco--compute").unwrap();
         assert!(!native.is_free());
         assert_eq!(native.backend, "openoid-native");
+        assert_eq!(native.keywords, vec!["spreadsheet"]);
+        assert_eq!(native.aliases, vec!["calculator"]);
         assert!(matches!(
             &native.exec,
             Exec::Native { backend } if backend == "openoid-native"
@@ -904,6 +921,8 @@ mod tests {
 
         let free_native = merged.resolve("nativeco--ping").unwrap();
         assert!(free_native.is_free());
+        assert!(free_native.keywords.is_empty());
+        assert!(free_native.aliases.is_empty());
 
         let hosted = merged.resolve("nasdaq--get_stock_quote").unwrap();
         assert!(hosted.is_free());
@@ -915,6 +934,70 @@ mod tests {
             }
             other => panic!("expected hosted exec, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn snapshot_discovery_ranks_by_keywords_and_aliases() {
+        let merged = fixture().with_snapshot(&snapshot());
+
+        let cases = [
+            ("sprocket", "acme--get_thing", 2),
+            ("gizmo", "acme--get_thing", 2),
+            ("widget", "acme--get_thing", 4),
+            ("spreadsheet", "nativeco--compute", 2),
+            ("calculator", "nativeco--compute", 2),
+        ];
+        for (query, expected_id, expected_score) in cases {
+            let page = merged.discover(&DiscoverQuery {
+                query: Some(query.into()),
+                ..Default::default()
+            });
+            assert_eq!(page.total, 1, "query {query:?} matched {}", page.total);
+            let item = &page.items[0];
+            assert_eq!(merged.endpoints[item.index].id, expected_id);
+            assert_eq!(item.score, expected_score, "score for {query:?}");
+            assert_eq!(item.matched, vec![query.to_string()]);
+        }
+
+        // Word-bounded: a keyword prefix must not match.
+        let page = merged.discover(&DiscoverQuery {
+            query: Some("sprockets".into()),
+            ..Default::default()
+        });
+        assert_eq!(page.total, 0);
+    }
+
+    #[test]
+    fn snapshot_metadata_is_trimmed_and_absent_fields_default_empty() {
+        let snapshot: CatalogSnapshot = serde_json::from_value(json!({
+            "providers": [{"id": "acme", "name": "Acme"}],
+            "endpoints": [
+                {
+                    "id": "acme--with_meta",
+                    "provider": "acme",
+                    "name": "With meta",
+                    "kind": "http",
+                    "keywords": [" widget ", "", "   ", "sprocket"],
+                    "aliases": ["\t gizmo ", "\n"],
+                    "spec": {}
+                },
+                {
+                    "id": "acme--without_meta",
+                    "provider": "acme",
+                    "name": "Without meta",
+                    "kind": "http",
+                    "spec": {}
+                }
+            ]
+        }))
+        .unwrap();
+        let merged = fixture().with_snapshot(&snapshot);
+        let with_meta = merged.resolve("acme--with_meta").unwrap();
+        assert_eq!(with_meta.keywords, vec!["widget", "sprocket"]);
+        assert_eq!(with_meta.aliases, vec!["gizmo"]);
+        let without_meta = merged.resolve("acme--without_meta").unwrap();
+        assert!(without_meta.keywords.is_empty());
+        assert!(without_meta.aliases.is_empty());
     }
 
     #[test]

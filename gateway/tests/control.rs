@@ -251,6 +251,42 @@ async fn merged_registry_routes_serve_full_catalog() {
 }
 
 #[tokio::test]
+async fn discover_ranks_connector_and_native_by_snapshot_keywords_and_aliases() {
+    let h = harness().await;
+
+    let cases = [
+        ("sprocket", "acme--get_thing", 2),
+        ("gizmo", "acme--get_thing", 2),
+        ("widget", "acme--get_thing", 4),
+        ("spreadsheet", "nativeco--compute", 2),
+        ("calculator", "nativeco--compute", 2),
+    ];
+    for (query, expected_id, expected_score) in cases {
+        let (status, _, body) =
+            post_json(&h.router, "/v1/discover", json!({"query": query}), &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["total"], 1, "query {query:?}");
+        let first = &body["items"][0];
+        assert_eq!(first["id"], expected_id, "query {query:?}");
+        assert_eq!(first["score"], expected_score, "query {query:?}");
+        assert_eq!(first["matched"], json!([query]));
+    }
+
+    // Hosted scoring stays unchanged after the merge.
+    let (status, _, body) = post_json(
+        &h.router,
+        "/v1/discover",
+        json!({"query": "stock quote"}),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["items"][0]["id"], "nasdaq--get_stock_quote");
+    assert_eq!(body["items"][0]["score"], 19);
+    assert_eq!(body["items"][0]["matched"], json!(["stock", "quote"]));
+}
+
+#[tokio::test]
 async fn free_hosted_anonymous_claims_null_account_and_finishes() {
     let h = harness().await;
     let (status, _, body) = post_json(

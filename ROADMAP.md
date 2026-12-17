@@ -252,11 +252,19 @@ extracts HTTP headers and threads them into `execute_run`.
 
 ### 5. P3 — Discovery metadata for connector/native endpoints
 
-`keywords` and `aliases` are populated only for the 122 hosted endpoints (from
-each `servers/*/BRIEF.md` via `scripts/build-registry.mjs`). Snapshot rows get
-`keywords: Vec::new()` / `aliases: Vec::new()` in
-`gateway/src/registry.rs::with_snapshot`, so the ~4,266 connector/native
-endpoints score on name/description/tags/id/category only.
+**Status (2026-12-16, branch `roadmap/5-discovery-metadata`)**: gateway side
+implemented. `SnapshotEndpoint` accepts optional additive `keywords`/`aliases`
+(trimmed, blanks dropped); `with_snapshot` copies them into merged rows and
+discovery scoring is unchanged (word-bounded +2). Node's `GET /internal/catalog`
+must still export `keywords`/`aliases` on connector/native rows for them to
+populate (paired `openoid` lane item 5); absent fields stay empty.
+
+`keywords` and `aliases` are populated for the 122 hosted endpoints (from each
+`servers/*/BRIEF.md` via `scripts/build-registry.mjs`). Previously snapshot rows
+got empty lists in `gateway/src/registry.rs::with_snapshot`, so the ~4,266
+connector/native endpoints scored on name/description/tags/id/category only;
+the gateway now merges optional snapshot metadata, leaving Node's export as the
+remaining dependency.
 
 - Files: `gateway/src/registry.rs` (read keywords/aliases from snapshot rows),
   `scripts/build-registry.mjs` (hosted side unchanged unless schema changes),
