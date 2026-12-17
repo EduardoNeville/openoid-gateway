@@ -289,19 +289,39 @@ Both workflows run on the self-hosted runner `phalanx-EduardoNeville-openoid-gat
 
 - `.github/workflows/ci.yml` (push + pull request): `cargo fmt --check`,
   `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`
-  inside the `rust:1-slim` container with the `openoid-cargo-registry` volume
-  cached; builds `openoid-servers:ci` and `openoid-gateway:ci` from both
-  Dockerfiles (submodules initialised) and runs `docker compose -f
-  deploy/docker-compose.yml config -q`. No live smoke calls: the servers proxy
-  real upstreams.
+  inside the `rust:1-slim` container with the `openoid-cargo-registry` and
+  `openoid-cargo-target` volumes mounted; then validates the compose file with
+  `docker compose -f deploy/docker-compose.yml config -q`. It does **not** build
+  the service images (the deploy workflow does). No live smoke calls: the
+  servers proxy real upstreams.
 - `.github/workflows/deploy.yml` (push to `main` or `workflow_dispatch`): builds
-  and pushes `ghcr.io/eduardoneville/openoid-gateway` and
-  `ghcr.io/eduardoneville/openoid-servers` tagged `latest` and `sha-<commit>`,
-  then the same runner pulls both `sha-<commit>` images, runs
+  both images **locally** on the phalanx runner with `docker build` (no GHCR
+  push/pull; the runner's egress cannot reach registries), tagged
+  `ghcr.io/eduardoneville/openoid-gateway:sha-<commit>` and
+  `ghcr.io/eduardoneville/openoid-servers:sha-<commit>`; records the tag the
+  running gateway container uses via `docker inspect`; runs
   `OPENOID_GW_TAG=sha-<commit> docker compose -f deploy/docker-compose.yml up -d
-  --wait --wait-timeout 180`, and loops on `http://127.0.0.1:8892/health`. If
-  the swap or the health check fails, it redeploys the tag that was running
-  before the swap and fails the job.
+  --wait --wait-timeout 180`; and loops on `http://127.0.0.1:8892/health` (30
+  attempts, 2 s apart). If the swap or health check fails, it redeploys the
+  recorded previous local tag and fails the job. After the new stack is healthy,
+  `scripts/prune-local-images.sh` keeps the current tag (`OPENOID_GW_TAG`), the
+  recorded previous rollback tag, and the newest **N=5** `sha-*` tags per repo;
+  it removes older `openoid-gateway`/`openoid-servers` `sha-*` tags only (never
+  `:latest`, `:manual`, or other repos such as Node's `openoid` images), runs
+  `docker image prune -f` for dangling images, and bounds build cache with
+  `docker builder prune -f --filter until=168h` (7 days). The step is best
+  effort (`continue-on-error`) and never runs before the rollback window.
+- **Retention on the live host**: as measured on 2026-12-16 the host holds ~48
+  Openoid image tags (~17 GB images + ~17 GB build cache). This PR does not
+  prune the live host; the next successful deploy bounds it automatically, or
+  the owner can run the script manually (dry-run first):
+  ```bash
+  OPENOID_GW_TAG=sha-<current> PREVIOUS_TAG=sha-<previous> bash scripts/prune-local-images.sh --dry-run
+  # inspect the removals, then run without --dry-run
+  ```
+  Expected cap after the first prune: N=5 + current + previous per repo (<= 7
+  tags per repo), zero dangling images, build cache older than 168h removed.
+  Post-cleanup disk usage on the host is pending.
 - Tailnet: `https://phalanx.tail281a7a.ts.net:8892/` (tailnet only, valid TLS).
   Set up once with `sudo tailscale serve --bg --https=8892 http://127.0.0.1:8892`.
 

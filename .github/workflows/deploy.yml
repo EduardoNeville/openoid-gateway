@@ -65,6 +65,17 @@ jobs:
           echo "::error::http://127.0.0.1:8892/health did not answer"
           exit 1
 
+      # Only after the new stack is healthy; keeps the current tag, the
+      # recorded rollback tag and the newest 5 sha-* tags per repo.
+      - name: Prune old local images and build cache
+        if: success()
+        continue-on-error: true
+        env:
+          PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
+          KEEP_COUNT: "5"
+          BUILDER_CACHE_UNTIL: 168h
+        run: bash scripts/prune-local-images.sh
+
       - name: Roll back to the previous tag
         if: failure() && (steps.up.outcome == 'failure' || steps.health.outcome == 'failure')
         env:
