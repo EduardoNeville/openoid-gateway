@@ -188,25 +188,35 @@ async fn merged_registry_routes_serve_full_catalog() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(health["endpoints"], 126);
 
-    let (status, _, stats) = get_json(&h.router, "/public/v1/stats").await;
+    // /v1/discover sees the full merged catalog and snapshot-only rows.
+    let (status, _, all) = post_json(&h.router, "/v1/discover", json!({"limit": 200}), &[]).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        stats,
-        json!({
-            "endpoint_count": 126,
-            "provider_count": 16,
-            "category_count": 10,
-            "free_endpoints": 123
-        })
-    );
+    assert_eq!(all["total"], 126);
 
-    let (_, _, providers) = get_json(&h.router, "/public/v1/providers").await;
-    assert_eq!(providers["count"], 16);
-    let items = providers["items"].as_array().unwrap();
-    let acme = items.iter().find(|p| p["id"] == "acme").unwrap();
-    assert_eq!(acme["endpoint_count"], 2);
-    let nasdaq = items.iter().find(|p| p["id"] == "nasdaq").unwrap();
-    assert_eq!(nasdaq["endpoint_count"], 20);
+    let (status, _, acme) =
+        post_json(&h.router, "/v1/discover", json!({"provider": "acme"}), &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(acme["total"], 2);
+
+    let (status, _, nasdaq) = post_json(
+        &h.router,
+        "/v1/discover",
+        json!({"provider": "nasdaq"}),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(nasdaq["total"], 20);
+
+    let (status, _, tools) =
+        post_json(&h.router, "/v1/discover", json!({"category": "tools"}), &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(tools["total"], 2);
+
+    let (status, _, native_tag) =
+        post_json(&h.router, "/v1/discover", json!({"tag": "native"}), &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(native_tag["total"], 2);
 
     let (status, _, detail) = post_json(
         &h.router,
@@ -221,17 +231,15 @@ async fn merged_registry_routes_serve_full_catalog() {
     assert_eq!(detail["price_micros"], 1000);
     assert_eq!(detail["price_usd"], 0.001);
     assert_eq!(detail["provider_info"]["id"], "acme");
+    assert_eq!(detail["provider_info"]["name"], "Acme Data");
     assert_eq!(detail["required"], json!(["id"]));
 
-    let (status, _, public) = get_json(&h.router, "/public/v1/endpoints/acme--get_thing").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(public["provider"], "acme");
-    assert_eq!(public["free"], false);
-
-    // Hosted alias still resolves.
-    let (status, _, alias) = get_json(
+    // Hosted alias still resolves via /v1/inspect.
+    let (status, _, alias) = post_json(
         &h.router,
-        "/public/v1/endpoints/aaa-gas-prices--~get_national_average",
+        "/v1/inspect",
+        json!({"endpoint": "aaa-gas-prices--~get_national_average"}),
+        &[],
     )
     .await;
     assert_eq!(status, StatusCode::OK);

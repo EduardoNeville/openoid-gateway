@@ -34,7 +34,6 @@ design record is in `/home/eduardoneville/projects/openoid-gateway-plan/`
   real change (the local `openoid/data/catalog.json` is 8.5 MB), so treat the
   payload as growing.
 - **Routes**: `GET /health`, `POST /v1/discover`, `/v1/inspect`, `/v1/run`,
-  `/public/v1/{stats,endpoints,endpoints/{id},providers,categories}`,
   `GET /registry.json` (raw hosted 122 catalog for Node sync), generated
   `GET /SKILL.md`, `/llms.txt`, `/llms-full.txt`, `/openapi.json`,
   `/.well-known/agent-skills/index.json`, `/.well-known/api-catalog`, and
@@ -145,9 +144,10 @@ design record is in `/home/eduardoneville/projects/openoid-gateway-plan/`
 - **MCP surface is four tools** (`discover`, `inspect`, `run_read`, `run_write`)
   with stateless Streamable HTTP and host allowlisting; keep `SKILL.md`/`llms*`/`openapi.json`
   generated per request from the live merged registry so counts never drift.
-- **`/public/v1/*` currently exists in both places**: the gateway serves
-  merged-catalog views and Node's `openoid.dev` serves the canonical catalogue
-  views. Item 8 below is the decision to settle that duplication.
+- **`/public/v1/*` is Node-only**: `https://openoid.dev/public/v1/{stats,endpoints,endpoints/{id},providers,categories}`
+  is the canonical catalogue API. The gateway's duplicate merged-catalog copies
+  were removed (item 8) so gateway `/public/v1/*` now returns 404 `not_found`;
+  use `/v1/discover`, `/v1/inspect`, `/v1/run` and `/mcp` on the gateway.
 
 ## Remaining work
 
@@ -359,22 +359,34 @@ sealing key; Node-only responsibility). This is verified live; permissions are
   count after cleanup is pending. README's stale GHCR CI/deploy paragraph is
   fixed.
 
-### 8. P3 — Decide `/public/v1/*` on the gateway
+### 8. P3 — Decide `/public/v1/*` on the gateway — done (removed)
 
-The gateway still serves merged-catalog views
-(`GET /public/v1/stats`, `/public/v1/endpoints`,
-`/public/v1/endpoints/{id}`, `/public/v1/providers`,
-`/public/v1/categories`) while Node's site is the canonical catalogue and also
-serves `/public/v1/*` on `https://openoid.dev`.
+**Decision:** remove the gateway's duplicate `/public/v1/*` merged-catalog
+routes. Node's `openoid.dev` is the canonical catalogue API and already serves
+`/public/v1/{stats,endpoints,endpoints/{id},providers,categories}`; keeping
+second merged-catalog views on the gateway risked drift and dead routes. Only
+tests and docs referenced the gateway copies (Node has its own canonical
+routes), so removal is safe.
 
-- Files: `gateway/src/lib.rs`, `gateway/src/rest.rs`, `README.md`,
-  `gateway/tests/rest.rs`, `gateway/tests/control.rs`, `gateway/tests/docs.rs`
-  (`/openapi.json` route list), `gateway/src/docs.rs` if it references the
-  routes.
-- Decide: remove the gateway copies (update tests, README, OpenAPI) or
-  document them explicitly as a convenience API (and keep both in sync).
-- Acceptance: one documented decision; tests and generated docs reflect it; no
-  dead routes or contradictory README text.
+- Implemented: removed the five routes from `gateway/src/lib.rs` and their
+  `public_*` handlers/`PublicEndpointsQuery` from `gateway/src/rest.rs`; shared
+  helpers (`card`, `discover_page`, `inspect_body`, `pub_items`) remain for
+  `/v1/discover`, `/v1/inspect`, `/v1/run` and MCP. Gateway `/public/v1/*` now
+  returns the fallback 404 `not_found` JSON.
+- Docs: removed the five paths from generated `/openapi.json`; `SKILL.md`,
+  `llms.txt` and `llms-full.txt` now point catalogue browsing/counts at
+  `https://openoid.dev/public/v1/*` while keeping discover/inspect/run
+  instructions.
+- Tests: `gateway/tests/rest.rs` asserts 404 `not_found` for the removed routes
+  and uses `/SKILL.md` for the rate-limit test; `gateway/tests/control.rs`
+  covers snapshot merge via `/health`, `/v1/discover` (provider/category/tag/
+  query), `/v1/inspect` detail and alias; `gateway/tests/docs.rs` asserts the
+  OpenAPI route list and Node catalogue links.
+- README: architecture and REST sections now state that Node is the canonical
+  `/public/v1/*` catalogue and the gateway serves `/v1/{discover,inspect,run}`,
+  `/mcp`, `/registry.json` and generated docs.
+- Acceptance: met — one documented decision; tests and generated docs reflect
+  it; no gateway `/public/v1/*` handlers or contradictory README text remain.
 
 ### 9. P3 — Catalog snapshot transport — measured; no change now
 

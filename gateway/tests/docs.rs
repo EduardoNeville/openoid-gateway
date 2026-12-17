@@ -71,9 +71,11 @@ async fn skill_md_is_generated_from_the_live_registry() {
     assert!(body.contains("POST https://gateway.openoid.dev/mcp"));
     assert!(body.contains("`discover`, `inspect`, `run_read`, `run_write`"));
     assert!(!body.contains("`runs`"));
-    // Key and BYOK guidance points at the Node website.
+    // Key, BYOK and canonical catalog guidance points at the Node website.
     assert!(body.contains("POST https://openoid.dev/v1/keys"));
     assert!(body.contains("POST https://openoid.dev/v1/provider-keys"));
+    assert!(body.contains("GET https://openoid.dev/public/v1/providers"));
+    assert!(!body.contains("gateway.openoid.dev/public/v1"));
     assert!(body.contains("Authorization: Bearer"));
     assert!(body.contains("provider_not_configured"));
     assert!(body.contains("120 req/min per IP (burst 40)"));
@@ -133,6 +135,9 @@ async fn llms_txt_and_full_share_the_docs_shape() {
         assert!(txt.contains(needle), "llms.txt missing {needle:?}");
     }
     assert!(!txt.contains("`runs`"));
+    assert!(txt.contains("https://openoid.dev/public/v1/endpoints"));
+    assert!(txt.contains("https://openoid.dev/public/v1/stats"));
+    assert!(!txt.contains("gateway.openoid.dev/public/v1"));
 
     let (status, _, full) = get(&app, "/llms-full.txt").await;
     assert_eq!(status, StatusCode::OK);
@@ -170,11 +175,6 @@ async fn openapi_lists_routes_mcp_and_bounded_endpoint_count() {
         "/v1/discover",
         "/v1/inspect",
         "/v1/run",
-        "/public/v1/stats",
-        "/public/v1/endpoints",
-        "/public/v1/endpoints/{id}",
-        "/public/v1/providers",
-        "/public/v1/categories",
         "/SKILL.md",
         "/llms.txt",
         "/llms-full.txt",
@@ -183,6 +183,18 @@ async fn openapi_lists_routes_mcp_and_bounded_endpoint_count() {
         "/.well-known/api-catalog",
     ] {
         assert!(doc["paths"][path].is_object(), "missing path {path}");
+    }
+    for removed in [
+        "/public/v1/stats",
+        "/public/v1/endpoints",
+        "/public/v1/endpoints/{id}",
+        "/public/v1/providers",
+        "/public/v1/categories",
+    ] {
+        assert!(
+            doc["paths"].get(removed).is_none(),
+            "public catalog route {removed} should be removed"
+        );
     }
     // No x-endpoints array: it would be multi-MB for the full catalog.
     assert!(doc.get("x-endpoints").is_none());

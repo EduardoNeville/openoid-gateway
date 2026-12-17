@@ -4,7 +4,7 @@ use std::time::Instant;
 use axum::Json;
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
@@ -47,22 +47,6 @@ pub struct RunRequest {
     pub input: Option<Value>,
     #[serde(default)]
     pub idempotency_key: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-pub struct PublicEndpointsQuery {
-    #[serde(default)]
-    pub q: Option<String>,
-    #[serde(default)]
-    pub provider: Option<String>,
-    #[serde(default)]
-    pub category: Option<String>,
-    #[serde(default)]
-    pub tag: Option<String>,
-    #[serde(default)]
-    pub limit: Option<String>,
-    #[serde(default)]
-    pub offset: Option<String>,
 }
 
 fn parse_body<T: serde::de::DeserializeOwned>(
@@ -465,106 +449,4 @@ pub async fn registry_json(State(state): State<Arc<AppState>>) -> Result<Respons
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(response)
-}
-
-pub async fn public_stats(State(state): State<Arc<AppState>>) -> Response {
-    let reg = state.registry.load_full();
-    let body = json!({
-        "endpoint_count": reg.endpoints.len(),
-        "provider_count": reg.providers.len(),
-        "category_count": reg.categories().len(),
-        "free_endpoints": reg.endpoints.iter().filter(|e| e.is_free()).count(),
-    });
-    json_response(&body, StatusCode::OK)
-}
-
-pub async fn public_endpoints(
-    State(state): State<Arc<AppState>>,
-    Query(query): Query<PublicEndpointsQuery>,
-) -> Response {
-    let reg = state.registry.load_full();
-    let q = query.q.unwrap_or_default();
-    let limit = query.limit.as_deref().and_then(|s| s.parse::<i64>().ok());
-    let offset = query.offset.as_deref().and_then(|s| s.parse::<i64>().ok());
-    let page = reg.discover(&DiscoverQuery {
-        query: Some(q.clone()),
-        provider: query.provider,
-        category: query.category,
-        tag: query.tag,
-        limit,
-        offset,
-    });
-    let items: Vec<Value> = page
-        .items
-        .iter()
-        .map(|item| card(&reg.endpoints[item.index]))
-        .collect();
-    let body = json!({
-        "query": q,
-        "total": page.total,
-        "count": items.len(),
-        "offset": page.offset,
-        "limit": page.limit,
-        "items": items,
-    });
-    json_response(&body, StatusCode::OK)
-}
-
-pub async fn public_endpoint(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Result<Response, GatewayError> {
-    let reg = state.registry.load_full();
-    let endpoint = reg
-        .resolve(&id)
-        .ok_or_else(|| GatewayError::endpoint_not_found(&id))?;
-    Ok(json_response(&inspect_body(&reg, endpoint), StatusCode::OK))
-}
-
-pub async fn public_providers(State(state): State<Arc<AppState>>) -> Response {
-    let reg = state.registry.load_full();
-    let items: Vec<Value> = reg
-        .providers
-        .iter()
-        .map(|p| {
-            let endpoint_count = reg.endpoints.iter().filter(|e| e.provider == p.id).count();
-            json!({
-                "id": p.id,
-                "name": p.name,
-                "description": p.description,
-                "docs_url": p.docs_url,
-                "endpoint_count": endpoint_count,
-                "from_micros": 0,
-                "credential_required": false,
-                "connector": false,
-                "configured": false,
-                "byok_available": false,
-            })
-        })
-        .collect::<Vec<_>>();
-    json_response(
-        &json!({ "count": items.len(), "items": items }),
-        StatusCode::OK,
-    )
-}
-
-pub async fn public_categories(State(state): State<Arc<AppState>>) -> Response {
-    let reg = state.registry.load_full();
-    let rows = reg.categories();
-    let items: Vec<Value> = rows
-        .iter()
-        .map(|(id, count)| {
-            json!({
-                "id": id,
-                "name": id,
-                "description": format!("Endpoints in the {id} category"),
-                "endpoint_count": count,
-                "from_micros": 0,
-            })
-        })
-        .collect::<Vec<_>>();
-    json_response(
-        &json!({ "count": items.len(), "items": items }),
-        StatusCode::OK,
-    )
 }
