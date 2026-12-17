@@ -322,7 +322,27 @@ serves `/public/v1/*` on `https://openoid.dev`.
 - Acceptance: one documented decision; tests and generated docs reflect it; no
   dead routes or contradictory README text.
 
-### 9. P3 — Catalog snapshot transport
+### 9. P3 — Catalog snapshot transport — measured; no change now
+
+**Decision (2026-12-16): keep the single full JSON snapshot with ETag/304; no
+gzip, compact export or deltas yet.** Measured before changing: a
+snapshot-shaped sample built read-only from the local control DB
+(`openoid/data/openoid.db`) with **4,501 endpoints / 152 providers / 7.28 MB
+JSON (7,279,891 bytes)** parsed in **532 ms** and merged by
+`Registry::with_snapshot` in **120 ms** in a debug build (read 16 ms; ~668 ms
+total), inside the 2 s `[control] request_timeout` and the 256 MB container
+limit; release builds are faster. Live notes at 4,266 rows / 137 providers /
+~5.9 MB agree with that scale. ETag/304 semantics, keeping the last good
+registry on failure, and the existing 30 s refresh loop stay unchanged.
+
+**Trigger to revisit:** live snapshot body exceeds **12 MB**, or a release-build
+parse+merge exceeds **1 s**, or a catalog refresh (fetch+parse+merge) exceeds
+**50% of `[control] request_timeout`**, or gateway RSS during merge threatens
+the 256 MB limit. First step when triggered: gzip transport
+(`Accept-Encoding: gzip` on the gateway, `Content-Encoding: gzip` on Node)
+keeping ETag/304 and last-good-registry behavior, measured again; compact
+export or per-provider deltas only if gzip is still insufficient, paired with
+Node changes.
 
 The gateway fetches the full Node snapshot and parses it (`control.rs` +
 `registry.rs`) on every change (ETag/304 otherwise). Live today: 4,266
