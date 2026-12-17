@@ -6,7 +6,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use serde_json::{Value, json};
 
 use openoid_gateway::config::{Config, McpConfig};
@@ -55,6 +55,29 @@ async fn fake_run(State(state): State<Arc<FakeBackend>>, Json(body): Json<Value>
         _ => Json(json!({"ok": true, "endpoint": endpoint, "data": {"echo_endpoint": endpoint}}))
             .into_response(),
     }
+}
+
+async fn fake_connector(
+    State(state): State<Arc<FakeBackend>>,
+    req: axum::extract::Request,
+) -> Response {
+    let method = req.method().as_str().to_string();
+    let path = req.uri().path().to_string();
+    state.record(&path, json!({ "method": method }));
+    Json(json!({"ok": true, "path": path, "method": method})).into_response()
+}
+
+async fn start_fake_connector_upstream() -> (String, Arc<FakeBackend>) {
+    let state = Arc::new(FakeBackend::default());
+    let router = Router::new()
+        .fallback(any(fake_connector))
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    (format!("http://{addr}"), state)
 }
 
 async fn start_fake_backend() -> (String, Arc<FakeBackend>) {
@@ -192,17 +215,31 @@ async fn initialize_is_stateless_and_returns_expected_server_info() {
     let instructions = body["result"]["instructions"].as_str().unwrap();
     assert!(instructions.len() <= 4096, "{} chars", instructions.len());
     assert!(instructions.contains("discover"));
+    assert!(instructions.contains("run_read"));
+    assert!(instructions.contains("run_write"));
     assert!(instructions.contains("Never invent an endpoint id"));
+    assert!(!instructions.contains("Providers:"));
+    assert!(!instructions.contains("weather-underground (forecasts"));
 }
 
 #[tokio::test]
-async fn tools_list_returns_exactly_discover_inspect_run() {
+async fn tools_list_returns_annotated_discover_inspect_run_read_and_run_write() {
     let (url, _fake) = start_gateway(|_| {}).await;
     let (status, body) = rpc(&url, None, 2, "tools/list", json!({})).await;
     assert_eq!(status, StatusCode::OK);
     let tools = body["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, vec!["discover", "inspect", "run"]);
+    assert_eq!(names, vec!["discover", "inspect", "run_read", "run_write"]);
+    for tool in tools {
+        assert!(
+            !tool["title"].as_str().unwrap_or_default().is_empty(),
+            "{} needs a title",
+            tool["name"]
+        );
+        let description = tool["description"].as_str().unwrap();
+        assert!(description.contains("Use when"), "{description}");
+        assert!(description.contains("Not for"), "{description}");
+    }
     let discover = &tools[0];
     assert_eq!(discover["inputSchema"]["required"], json!(["query"]));
     assert_eq!(
@@ -213,11 +250,35 @@ async fn tools_list_returns_exactly_discover_inspect_run() {
         discover["inputSchema"]["properties"]["limit"]["maximum"],
         50
     );
+    assert_eq!(discover["annotations"]["readOnlyHint"], true);
+    assert_eq!(discover["annotations"]["destructiveHint"], false);
+    let discover_description = discover["description"].as_str().unwrap();
+    assert!(discover_description.contains("14 providers"));
+    assert!(discover_description.contains("aaa-gas-prices"));
+    assert!(discover_description.contains("nasdaq"));
+
     let inspect = &tools[1];
     assert_eq!(inspect["inputSchema"]["required"], json!(["endpoint"]));
-    let run = &tools[2];
-    assert_eq!(run["inputSchema"]["required"], json!(["endpoint"]));
-    assert_eq!(run["inputSchema"]["properties"]["input"]["type"], "object");
+    assert_eq!(inspect["annotations"]["readOnlyHint"], true);
+    assert_eq!(inspect["annotations"]["destructiveHint"], false);
+
+    let run_read = &tools[2];
+    assert_eq!(run_read["inputSchema"]["required"], json!(["endpoint"]));
+    assert_eq!(
+        run_read["inputSchema"]["properties"]["input"]["type"],
+        "object"
+    );
+    assert_eq!(run_read["annotations"]["readOnlyHint"], true);
+    assert_eq!(run_read["annotations"]["destructiveHint"], false);
+
+    let run_write = &tools[3];
+    assert_eq!(run_write["inputSchema"]["required"], json!(["endpoint"]));
+    assert_eq!(
+        run_write["inputSchema"]["properties"]["input"]["type"],
+        "object"
+    );
+    assert_eq!(run_write["annotations"]["readOnlyHint"], false);
+    assert_eq!(run_write["annotations"]["destructiveHint"], true);
 }
 
 async fn call_tool(url: &str, name: &str, arguments: Value) -> Value {
@@ -261,6 +322,41 @@ async fn start_gateway_merged(
     (format!("http://{addr}/mcp"), fake, control)
 }
 
+async fn start_gateway_connector() -> (String, Arc<FakeBackend>, Arc<common::FakeControl>) {
+    let (fake_url, _fake) = start_fake_backend().await;
+    let (upstream_url, upstream) = start_fake_connector_upstream().await;
+    let value: Value = serde_json::from_str(REGISTRY_JSON).unwrap();
+    let mut servers = serde_json::Map::new();
+    for ep in value["endpoints"].as_array().unwrap() {
+        let backend = ep["backend"].as_str().unwrap().to_string();
+        servers.insert(backend, json!(fake_url));
+    }
+    servers.insert("openoid-native".into(), json!(fake_url));
+    let hosted = Registry::from_json(REGISTRY_JSON, &Value::Object(servers).to_string()).unwrap();
+    let mut snapshot: CatalogSnapshot = serde_json::from_str(SNAPSHOT_JSON).unwrap();
+    for provider in &mut snapshot.providers {
+        if provider.id == "acme" {
+            provider.base_url = Some(upstream_url.clone());
+        }
+    }
+    let merged = hosted.with_snapshot(&snapshot);
+    let (control_url, control) = common::start_fake_control().await;
+    let mut config = Config::default();
+    common::configure_control(&mut config, &control_url);
+    let connector = openoid_gateway::connector::Connector::with_allow_private_for_tests(
+        config.upstream.request_timeout,
+    )
+    .unwrap();
+    let state = AppState::new_with_connector(config, merged, connector).unwrap();
+    let router = app(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    (format!("http://{addr}/mcp"), upstream, control)
+}
+
 async fn call_tool_headers(
     url: &str,
     name: &str,
@@ -295,7 +391,7 @@ async fn tools_call_run_threads_auth_and_idempotency_headers() {
     let args = json!({"endpoint": "nativeco--compute", "input": {"value": "v"}});
 
     // Paid native endpoint with no key -> tool error unauthorized, no claim.
-    let body = call_tool_headers(&url, "run", args.clone(), &[]).await;
+    let body = call_tool_headers(&url, "run_read", args.clone(), &[]).await;
     let result = &body["result"];
     assert_eq!(result["isError"], true);
     let parsed: Value =
@@ -305,7 +401,7 @@ async fn tools_call_run_threads_auth_and_idempotency_headers() {
     assert_eq!(fake.hits().len(), 0);
 
     // Invalid key -> unauthorized invalid api key.
-    let body = call_tool_headers(&url, "run", args.clone(), &[("x-api-key", "bad")]).await;
+    let body = call_tool_headers(&url, "run_read", args.clone(), &[("x-api-key", "bad")]).await;
     let result = &body["result"];
     assert_eq!(result["isError"], true);
     let parsed: Value =
@@ -317,7 +413,7 @@ async fn tools_call_run_threads_auth_and_idempotency_headers() {
     // Valid bearer key reaches claim, native backend and finish.
     let body = call_tool_headers(
         &url,
-        "run",
+        "run_read",
         args,
         &[
             ("authorization", "Bearer ok_key"),
@@ -354,6 +450,8 @@ async fn tools_call_discover_returns_ranked_cards() {
     assert_eq!(result["isError"], false);
     let structured = &result["structuredContent"];
     assert_eq!(structured["items"][0]["id"], "nasdaq--get_stock_quote");
+    assert_eq!(structured["items"][0]["read_only"], true);
+    assert_eq!(structured["items"][0]["provider"], "nasdaq");
     assert_eq!(structured["limit"], 3);
     assert_eq!(structured["count"], 3);
     assert!(structured["total"].as_u64().unwrap() >= 3);
@@ -376,6 +474,7 @@ async fn tools_call_inspect_returns_authoritative_schema() {
     assert_eq!(result["isError"], false);
     let structured = &result["structuredContent"];
     assert_eq!(structured["id"], "nasdaq--get_stock_quote");
+    assert_eq!(structured["read_only"], true);
     assert_eq!(structured["provider_info"]["id"], "nasdaq");
     assert_eq!(structured["input_schema"]["required"], json!(["symbol"]));
     let text = result["content"][0]["text"].as_str().unwrap();
@@ -388,7 +487,7 @@ async fn tools_call_run_happy_path_returns_envelope() {
     let (url, fake) = start_gateway(|_| {}).await;
     let body = call_tool(
         &url,
-        "run",
+        "run_read",
         json!({"endpoint": "nasdaq--get_stock_quote", "input": {"symbol": "AAPL"}}),
     )
     .await;
@@ -417,7 +516,7 @@ async fn tools_call_run_resolves_alias_to_backend_repo_id() {
     let (url, fake) = start_gateway(|_| {}).await;
     let body = call_tool(
         &url,
-        "run",
+        "run_read",
         json!({"endpoint": "aaa_gas_prices--get_national_average", "input": {}}),
     )
     .await;
@@ -433,7 +532,7 @@ async fn tools_call_run_invalid_input_is_a_tool_error() {
     let (url, fake) = start_gateway(|_| {}).await;
     let body = call_tool(
         &url,
-        "run",
+        "run_read",
         json!({"endpoint": "nasdaq--get_stock_quote", "input": {}}),
     )
     .await;
@@ -458,12 +557,109 @@ async fn tools_call_run_invalid_input_is_a_tool_error() {
 #[tokio::test]
 async fn tools_call_run_upstream_failure_is_a_tool_error() {
     let (url, _fake) = start_gateway(|_| {}).await;
-    let body = call_tool(&url, "run", json!({"endpoint": "nope--nope"})).await;
+    let body = call_tool(&url, "run_read", json!({"endpoint": "nope--nope"})).await;
     let result = &body["result"];
     assert_eq!(result["isError"], true);
     let parsed: Value =
         serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(parsed["error"]["code"], "endpoint_not_found");
+}
+
+#[tokio::test]
+async fn tools_call_run_read_and_run_write_enforce_read_only_classification() {
+    let (url, upstream, control) = start_gateway_connector().await;
+    control.add_account("acme_key", "acct_1");
+    control.add_provider_key("acct_1", "acme", "provider-secret");
+
+    // GET connector row succeeds through run_read.
+    let body = call_tool_headers(
+        &url,
+        "run_read",
+        json!({"endpoint": "acme--get_thing", "input": {"id": "42"}}),
+        &[("x-api-key", "acme_key")],
+    )
+    .await;
+    let result = &body["result"];
+    assert_eq!(result["isError"], false, "unexpected result: {result}");
+    let envelope = &result["structuredContent"];
+    assert_eq!(envelope["status"], "ok");
+    assert_eq!(envelope["endpoint"], "acme--get_thing");
+    assert_eq!(envelope["output"]["status"], 200);
+    assert_eq!(envelope["output"]["body"]["method"], "GET");
+
+    // POST connector row succeeds through run_write.
+    let body = call_tool_headers(
+        &url,
+        "run_write",
+        json!({"endpoint": "acme--pay_unitized", "input": {}}),
+        &[("x-api-key", "acme_key")],
+    )
+    .await;
+    let result = &body["result"];
+    assert_eq!(result["isError"], false, "unexpected result: {result}");
+    let envelope = &result["structuredContent"];
+    assert_eq!(envelope["status"], "ok");
+    assert_eq!(envelope["endpoint"], "acme--pay_unitized");
+    assert_eq!(envelope["output"]["status"], 200);
+    assert_eq!(envelope["output"]["body"]["method"], "POST");
+
+    let hits = upstream.hits();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].0, "/things/42");
+    assert_eq!(hits[1].0, "/pay");
+    assert_eq!(control.claims().len(), 2);
+
+    // inspect exposes the classification.
+    let body = call_tool(&url, "inspect", json!({"endpoint": "acme--get_thing"})).await;
+    assert_eq!(body["result"]["structuredContent"]["read_only"], true);
+    let body = call_tool(&url, "inspect", json!({"endpoint": "acme--pay_unitized"})).await;
+    assert_eq!(body["result"]["structuredContent"]["read_only"], false);
+
+    // run_write rejects the GET endpoint before auth, claim or execution.
+    let body = call_tool(
+        &url,
+        "run_write",
+        json!({"endpoint": "acme--get_thing", "input": {"id": "42"}}),
+    )
+    .await;
+    let result = &body["result"];
+    assert_eq!(result["isError"], true);
+    assert!(result.get("structuredContent").is_none());
+    let parsed: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(parsed["error"]["code"], "invalid_input");
+    assert!(
+        parsed["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("read-only")
+    );
+    assert_eq!(parsed["error"]["details"]["tool"], "run_read");
+
+    // run_read rejects the POST endpoint before auth, claim or execution.
+    let body = call_tool(
+        &url,
+        "run_read",
+        json!({"endpoint": "acme--pay_unitized", "input": {}}),
+    )
+    .await;
+    let result = &body["result"];
+    assert_eq!(result["isError"], true);
+    assert!(result.get("structuredContent").is_none());
+    let parsed: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(parsed["error"]["code"], "invalid_input");
+    assert!(
+        parsed["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("modifies state")
+    );
+    assert_eq!(parsed["error"]["details"]["tool"], "run_write");
+
+    assert_eq!(control.claims().len(), 2);
+    assert_eq!(control.finishes().len(), 2);
+    assert_eq!(upstream.hits().len(), 2);
 }
 
 #[tokio::test]

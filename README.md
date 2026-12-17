@@ -15,8 +15,8 @@ Two origins, two services:
 
 - **Gateway** (`gateway.openoid.dev`, this repo, Rust): public data
   plane. `POST /v1/discover`, `/v1/inspect`, `/v1/run`, the `/public/v1/*`
-  catalog views, stateless MCP Streamable HTTP at `/mcp` (three tools:
-  `discover`, `inspect`, `run`) and the generated docs (`/SKILL.md`,
+  catalog views, stateless MCP Streamable HTTP at `/mcp` (four tools:
+  `discover`, `inspect`, `run_read`, `run_write`) and the generated docs (`/SKILL.md`,
   `/llms.txt`, `/llms-full.txt`, `/openapi.json`, `/.well-known/*`). It also
   serves `GET /registry.json` — the raw hosted 122-endpoint registry, public and
   `cache-control: no-store` — which Node polls every 60 s.
@@ -59,7 +59,7 @@ connector/native rows to rank on them (paired `openoid` lane item 5).
   `code: message` error afterwards. `Idempotency-Key` (or body
   `idempotency_key`) replays the stored outcome for authenticated callers.
 - **Fail-closed audit**: if Node is down, the catalog refresh keeps the last
-  merged registry and the docs still work, but `/v1/run` and MCP `run` answer
+  merged registry and the docs still work, but `/v1/run` and MCP `run_read`/`run_write` answer
   `503 upstream_unavailable` (control plane unavailable) instead of executing
   unaudited runs.
 
@@ -91,6 +91,7 @@ connector/native rows to rank on them (paired `openoid` lane item 5).
 | `docs/tool-surface-eval.md` | arms, task set, selection heuristic, vendor measurement and decision rule for issue #33 |
 | `registry/registry.json` | static hosted catalog: 14 providers, 122 endpoints with canonical ids and input schemas (kept for Node's sync) |
 | `gateway/` | the Rust crate: `axum` + `rmcp` + `reqwest`, the single MCP server and REST router, control-plane client, connector executor |
+| `docs/mcp-review-criteria.md` | MCP directory review-criteria checklist mapped to this implementation (submissions #28/#31) |
 | `deploy/Dockerfile.servers` | one image `ghcr.io/eduardoneville/openoid-servers` for all 15 Node backends |
 | `deploy/Dockerfile.gateway` | the gateway image: multi-stage `rust:1-slim` build, `debian:trixie-slim` runtime, CA certs copied from the builder, non-root uid 10001, `--healthcheck` |
 | `deploy/gateway.toml` | the production config baked into the image at `/etc/openoid/gateway.toml` (keys match `gateway/src/config.rs`, including `[control]`) |
@@ -239,7 +240,10 @@ curl -s -X POST http://127.0.0.1:8892/v1/run \
 Also: `GET /health`, `GET /registry.json` (hosted 122-endpoint JSON for Node),
 `GET /public/v1/stats`, `GET /public/v1/endpoints`,
 `GET /public/v1/endpoints/{id}`, `GET /public/v1/providers`,
-`GET /public/v1/categories`. Errors are `{error:{code,message,details?}}`:
+`GET /public/v1/categories`. Discover cards and inspect details include
+`read_only` (hosted/native endpoints and GET/HEAD/OPTIONS connector rows are
+read-only; POST/PUT/PATCH/DELETE connector rows are writes). Errors are
+`{error:{code,message,details?}}`:
 400 `invalid_input`, 401 `unauthorized`, 404 `endpoint_not_found`, 422
 (`upstream_error`, `provider_not_configured`, `invalid_spec`, `timeout`,
 `blocked_target`, `dns_failure`), 429 `rate_limited` (per-IP or per-account) or
@@ -248,12 +252,27 @@ Also: `GET /health`, `GET /registry.json` (hosted 122-endpoint JSON for Node),
 ## MCP (Streamable HTTP)
 
 `POST /mcp` is a stateless MCP Streamable HTTP endpoint (no `Mcp-Session-Id`;
-`GET`/`DELETE` return 405). It exposes exactly three tools:
+`GET`/`DELETE` return 405). It exposes exactly four tools:
 
-- `discover {query, limit?: 1..50 (default 10), provider?}` — same payload as `/v1/discover`
+- `discover {query, limit?: 1..50 (default 10), provider?}` — same payload as `/v1/discover`;
+  description carries live provider guidance (provider count + representative ids)
 - `inspect {endpoint}` — same payload as `/v1/inspect`, with the authoritative `input_schema`
-- `run {endpoint, input?}` — same envelope as `/v1/run`, same auth/claim/finish path
-  (`Authorization: Bearer` / `X-API-Key` headers are forwarded from the HTTP request)
+  and `read_only` classification
+- `run_read {endpoint, input?, idempotency_key?}` — executes read-only endpoints (hosted/native
+  endpoints and connector rows whose `spec.method` is GET/HEAD/OPTIONS); same envelope as
+  `/v1/run` and the same auth/claim/finish path (`Authorization: Bearer` / `X-API-Key` headers
+  are forwarded from the HTTP request)
+- `run_write {endpoint, input?, idempotency_key?}` — executes mutating connector rows
+  (POST/PUT/PATCH/DELETE) through the same path
+
+`run_read` rejects a mutating endpoint and `run_write` rejects a read-only endpoint
+with `isError: true` and the REST `invalid_input` JSON (400) before auth, claim or
+execution. Every tool carries a human-readable `title` and MCP annotations:
+`discover`/`inspect`/`run_read` are `readOnlyHint: true, destructiveHint: false`;
+`run_write` is `readOnlyHint: false, destructiveHint: true`. Descriptions are
+intent-first (`Use when ...` / `Not for ...`); see
+[docs/mcp-review-criteria.md](docs/mcp-review-criteria.md) for the directory
+review checklist mapping.
 
 Tool failures (validation 400, auth 401, connector 422, upstream 429/502/503/504)
 come back as a tool result with `isError: true` and the REST error JSON as text;

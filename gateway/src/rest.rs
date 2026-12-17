@@ -141,6 +141,7 @@ fn card(ep: &Endpoint) -> Value {
         "price_micros": ep.price_micros,
         "price_usd": price_usd(ep.price_micros),
         "free": ep.is_free(),
+        "read_only": ep.is_read_only(),
         "required": ep.required(),
     })
 }
@@ -257,7 +258,8 @@ fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
 }
 
 /// Authenticates, validates, claims and executes one endpoint, then reports
-/// the outcome to the control plane. Shared by REST `/v1/run` and MCP `run`.
+/// the outcome to the control plane. Shared by REST `/v1/run` and MCP
+/// `run_read`/`run_write`.
 pub(crate) async fn execute_run(
     state: &AppState,
     endpoint: &Endpoint,

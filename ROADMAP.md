@@ -41,7 +41,7 @@ design record is in `/home/eduardoneville/projects/openoid-gateway-plan/`
   stateless Streamable HTTP MCP at `/mcp` (`gateway/src/lib.rs`). CORS allows
   exactly `https://openoid.dev` (`deploy/gateway.toml` `[server] cors_origins`).
 - **Run path**: `rest.rs::execute_run` is shared by REST `/v1/run` and MCP
-  `run`: extract `Authorization: Bearer` / `X-API-Key` → Node
+  `run_read`/`run_write`: extract `Authorization: Bearer` / `X-API-Key` → Node
   `POST /internal/auth` → free/keyless or paid key check → validate input
   against `input_schema` (400 before any claim) → Node
   `POST /internal/runs/claim` (idempotency replay for authenticated callers) →
@@ -69,8 +69,13 @@ design record is in `/home/eduardoneville/projects/openoid-gateway-plan/`
   bucket; there are no separate per-key limits. Anonymous policy: keyless free
   calls are bounded only by the per-IP burst, with no long-window anonymous
   quota. `/health` is exempt.
-- **MCP**: `/mcp` exposes exactly `discover`, `inspect`, `run` (no `runs`
-  tool; the gateway keeps no run history). `Authorization` / `X-API-Key` /
+- **MCP**: `/mcp` exposes exactly `discover`, `inspect`, `run_read`,
+  `run_write` (no `runs` tool; the gateway keeps no run history). `run_read`
+  executes read-only endpoints (hosted/native and GET/HEAD/OPTIONS connector
+  rows) and `run_write` executes mutating connector rows (POST/PUT/PATCH/DELETE);
+  both reject mismatched endpoints before auth/claim/execution. Every tool has a
+  top-level `title`, `readOnlyHint`/`destructiveHint` annotations, and
+  intent-first `Use when`/`Not for` descriptions. `Authorization` / `X-API-Key` /
   `Idempotency-Key` headers are threaded from the MCP request into
   `execute_run`. `Host` must be localhost/loopback or in `[mcp] public_hosts`
   (`gateway.openoid.dev`, `phalanx.tail281a7a.ts.net` in production). Tool
@@ -112,8 +117,9 @@ design record is in `/home/eduardoneville/projects/openoid-gateway-plan/`
   limit; 503 `upstream_unavailable`; 504 `upstream_timeout`; 413 over body cap
   (1 MB).
 - **Fail-closed audit**: every execution is claimed and finished through
-  Node's `/internal/*` API. If Node is unreachable, `/v1/run` and MCP `run`
-  answer 503 `upstream_unavailable` rather than executing unaudited. If Node is
+  Node's `/internal/*` API. If Node is unreachable, `/v1/run` and MCP
+  `run_read`/`run_write` answer 503 `upstream_unavailable` rather than executing
+  unaudited. If Node is
   down at boot, the gateway serves the hosted-only (122) catalog until the
   first successful refresh; catalog refresh failures keep the last merged
   registry.
@@ -136,8 +142,8 @@ design record is in `/home/eduardoneville/projects/openoid-gateway-plan/`
 - **Tunnel ingress is dashboard-managed** (`deepblue-tunnel`,
   `01627bec-9f81-4672-9452-5e748bbdd4c2`): add/change public hostnames in the
   Cloudflare dashboard, do not edit a local config or restart cloudflared.
-- **MCP surface is three tools** (`discover`, `inspect`, `run`) with stateless
-  Streamable HTTP and host allowlisting; keep `SKILL.md`/`llms*`/`openapi.json`
+- **MCP surface is four tools** (`discover`, `inspect`, `run_read`, `run_write`)
+  with stateless Streamable HTTP and host allowlisting; keep `SKILL.md`/`llms*`/`openapi.json`
   generated per request from the live merged registry so counts never drift.
 - **`/public/v1/*` currently exists in both places**: the gateway serves
   merged-catalog views and Node's `openoid.dev` serves the canonical catalogue
@@ -247,8 +253,8 @@ ask for run history; then keep it bounded (`limit`/`offset`), return an empty
 list or a clear `isError` result for anonymous callers, and map Node 401/503 to
 `isError` tool results.
 
-MCP currently exposes `discover`, `inspect`, `run`. A `runs` tool needs the
-caller's identity from the MCP `Authorization` header; the MCP handler already
+MCP currently exposes `discover`, `inspect`, `run_read`, `run_write`. A `runs` tool needs
+the caller's identity from the MCP `Authorization` header; the MCP handler already
 extracts HTTP headers and threads them into `execute_run`.
 
 - Files: `gateway/src/mcp.rs`, `gateway/src/rest.rs`,
@@ -491,8 +497,8 @@ traffic grows, add a short-lived cache with explicit revocation semantics.
   from the gateway network, shared env `OPENOID_INTERNAL_TOKEN`, and gateway
   logs for `catalog refresh failed; keeping the current registry`,
   `control plane token is not configured`, or `control ... returned an error`.
-  The gateway keeps the last merged registry and `/v1/run` + MCP `run`
-  answer 503 `upstream_unavailable` (fail-closed audit). `GET
+  The gateway keeps the last merged registry and `/v1/run` + MCP
+  `run_read`/`run_write` answer 503 `upstream_unavailable` (fail-closed audit). `GET
   /internal/catalog` serves ETag/304; `[control] catalog_refresh = 30s`.
   Node owns the snapshot and SQLite; never edit its database directly.
 - **Rate limits**: 429 means the per-IP token bucket (`[limits]`), the

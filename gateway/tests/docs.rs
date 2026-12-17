@@ -69,7 +69,7 @@ async fn skill_md_is_generated_from_the_live_registry() {
     assert!(body.contains("https://gateway.openoid.dev/v1/discover"));
     assert!(body.contains("https://gateway.openoid.dev/mcp"));
     assert!(body.contains("POST https://gateway.openoid.dev/mcp"));
-    assert!(body.contains("`discover`, `inspect`, `run`"));
+    assert!(body.contains("`discover`, `inspect`, `run_read`, `run_write`"));
     assert!(!body.contains("`runs`"));
     // Key and BYOK guidance points at the Node website.
     assert!(body.contains("POST https://openoid.dev/v1/keys"));
@@ -122,7 +122,7 @@ async fn llms_txt_and_full_share_the_docs_shape() {
         "/v1/inspect",
         "/v1/run",
         "/mcp",
-        "`discover`, `inspect`, `run`",
+        "`discover`, `inspect`, `run_read`, `run_write`",
         "https://gateway.openoid.dev/openapi.json",
         "`nasdaq` (20 tools)",
         "120 req/min per IP with a burst of 40",
@@ -161,6 +161,10 @@ async fn openapi_lists_routes_mcp_and_bounded_endpoint_count() {
     assert!(doc["components"]["schemas"]["Error"].is_object());
     assert!(doc["components"]["schemas"]["Endpoint"].is_object());
     assert!(doc["paths"]["/mcp"]["post"].is_object());
+    let mcp_summary = doc["paths"]["/mcp"]["post"]["summary"].as_str().unwrap();
+    assert!(mcp_summary.contains("run_read"));
+    assert!(mcp_summary.contains("run_write"));
+    assert!(doc["components"]["schemas"]["Endpoint"]["properties"]["read_only"].is_object());
     for path in [
         "/health",
         "/v1/discover",

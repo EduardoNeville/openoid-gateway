@@ -36,7 +36,7 @@
       "free": false,
       "kind": "http",
       "handler": null,
-      "spec": { "method": "GET", "path": "/things/{id}" },
+      "spec": { "method": "GET", "path": "/things/{id}", "pathParams": ["id"] },
       "input_schema": {
         "type": "object",
         "properties": { "id": { "type": "string" } },
