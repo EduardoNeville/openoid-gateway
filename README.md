@@ -61,6 +61,8 @@ runtime and refreshed every `control.catalog_refresh` (30 s) with an ETag
 | path | role |
 | `servers/<name>` | git submodules: the 14 free servers plus `openoid-native` (Node 22+, built-ins only, no deps) |
 | `scripts/build-registry.mjs` | generates `registry/registry.json` (122 hosted endpoints), `deploy/servers.json` (15 backends) and the test fixture from the 14 handlers |
+| `scripts/eval-tool-surface.mjs` | MCP tool-surface eval harness: `meta3`, `concrete40`, `all` arms; deterministic mock self-test plus OpenAI/Anthropic adapters |
+| `docs/tool-surface-eval.md` | arms, task set, selection heuristic, vendor measurement and decision rule for issue #33 |
 | `registry/registry.json` | static hosted catalog: 14 providers, 122 endpoints with canonical ids and input schemas (kept for Node's sync) |
 | `gateway/` | the Rust crate: `axum` + `rmcp` + `reqwest`, the single MCP server and REST router, control-plane client, connector executor |
 | `deploy/Dockerfile.servers` | one image `ghcr.io/eduardoneville/openoid-servers` for all 15 Node backends |
@@ -261,6 +263,21 @@ Or in a project `.mcp.json` (or `.claude.json`):
 
 ```json
 { "mcpServers": { "openoid": { "type": "http", "url": "https://gateway.openoid.dev/mcp" } } }
+```
+
+## Tool-surface eval (#33)
+
+`scripts/eval-tool-surface.mjs` measures whether exposing the top ~40 endpoints
+as concrete MCP tools beats the shipped 3 meta-tools (`meta3`), using a 100-task
+set across hosted, native and connector catalog entries. `--provider mock` is
+an offline deterministic self-test; `--provider openai|anthropic` uses
+`OPENAI_API_KEY`/`ANTHROPIC_API_KEY` for owner-run vendor tool-search runs.
+The concrete-tool variant is **not shipped** in this change — see
+[docs/tool-surface-eval.md](docs/tool-surface-eval.md) for arms, heuristic,
+required accuracy/token measurement and the decision rule.
+
+```bash
+node scripts/eval-tool-surface.mjs --self-test
 ```
 
 ## Generated docs

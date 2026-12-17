@@ -1,0 +1,506 @@
+{
+  "version": 1,
+  "description": "100 realistic tool-selection tasks spanning the hosted, native and connector (http) catalog entries in eval-tool-surface.catalog.json. Each expected_endpoint is an unambiguous canonical endpoint id from that fixture catalog.",
+  "tasks": [
+    {
+      "id": "t001",
+      "prompt": "What is today's national average gas price in the US for regular and premium?",
+      "expected_endpoint": "aaa_gas_prices--get_national_average"
+    },
+    {
+      "id": "t002",
+      "prompt": "Show current average gas prices for all 50 US states.",
+      "expected_endpoint": "aaa_gas_prices--get_state_gas_prices"
+    },
+    {
+      "id": "t003",
+      "prompt": "How much does EV charging cost per kWh by state according to AAA?",
+      "expected_endpoint": "aaa_gas_prices--get_ev_charging_prices"
+    },
+    {
+      "id": "t004",
+      "prompt": "Which US states currently have the cheapest regular gas prices?",
+      "expected_endpoint": "aaa_gas_prices--get_lowest_state_prices"
+    },
+    {
+      "id": "t005",
+      "prompt": "List recent AAA fuel price news articles.",
+      "expected_endpoint": "aaa_gas_prices--get_news_articles"
+    },
+    {
+      "id": "t006",
+      "prompt": "Show the LLM API provider leaderboard from Artificial Analysis.",
+      "expected_endpoint": "artificial_analysis--get_llm_providers_leaderboard"
+    },
+    {
+      "id": "t007",
+      "prompt": "List all LLM models tracked by Artificial Analysis.",
+      "expected_endpoint": "artificial_analysis--get_models_list"
+    },
+    {
+      "id": "t008",
+      "prompt": "Get detail for a specific LLM model variant like gpt-5 on Artificial Analysis.",
+      "expected_endpoint": "artificial_analysis--get_model_detail"
+    },
+    {
+      "id": "t009",
+      "prompt": "Show datacenter GPU inference hardware benchmarks from Artificial Analysis.",
+      "expected_endpoint": "artificial_analysis--get_hardware_benchmarks"
+    },
+    {
+      "id": "t010",
+      "prompt": "Summarize the vehicle history and accidents for a used car listing by VIN on CARFAX.",
+      "expected_endpoint": "carfax--get_vehicle_history_summary"
+    },
+    {
+      "id": "t011",
+      "prompt": "Search used car listings on CARFAX.",
+      "expected_endpoint": "carfax--search_used_car_listings"
+    },
+    {
+      "id": "t012",
+      "prompt": "Get consumer reviews for a specific car make, model and year from CARFAX.",
+      "expected_endpoint": "carfax--get_vehicle_reviews"
+    },
+    {
+      "id": "t013",
+      "prompt": "Get dealer contact and address details from a CARFAX vehicle listing.",
+      "expected_endpoint": "carfax--get_dealer_details"
+    },
+    {
+      "id": "t014",
+      "prompt": "Estimate the monthly payment for a vehicle listing on CARFAX.",
+      "expected_endpoint": "carfax--get_estimated_payment"
+    },
+    {
+      "id": "t015",
+      "prompt": "Decode a VIN to get make, model, trim, engine and transmission specs with Edmunds.",
+      "expected_endpoint": "edmunds--get_vehicle_details"
+    },
+    {
+      "id": "t016",
+      "prompt": "List passenger car makes from NHTSA vPIC via Edmunds.",
+      "expected_endpoint": "edmunds--get_makes"
+    },
+    {
+      "id": "t017",
+      "prompt": "Show Finviz top gainers, losers and most active stocks.",
+      "expected_endpoint": "finviz--get_market_movers"
+    },
+    {
+      "id": "t018",
+      "prompt": "Get recent insider buying and selling transactions from Finviz.",
+      "expected_endpoint": "finviz--get_insider_trading"
+    },
+    {
+      "id": "t019",
+      "prompt": "Classify recent news sentiment for a stock ticker using Finviz.",
+      "expected_endpoint": "finviz--get_stock_news_sentiment"
+    },
+    {
+      "id": "t020",
+      "prompt": "Run a Finviz preset stock screen.",
+      "expected_endpoint": "finviz--get_screener_results"
+    },
+    {
+      "id": "t021",
+      "prompt": "Search nonprofit jobs on Idealist.",
+      "expected_endpoint": "idealist--search_jobs"
+    },
+    {
+      "id": "t022",
+      "prompt": "Find volunteer opportunities near me on Idealist.",
+      "expected_endpoint": "idealist--search_volunteer_opportunities"
+    },
+    {
+      "id": "t023",
+      "prompt": "Get the full Idealist job listing detail by its ID.",
+      "expected_endpoint": "idealist--get_job_detail"
+    },
+    {
+      "id": "t024",
+      "prompt": "Search nonprofit organizations listed on Idealist.",
+      "expected_endpoint": "idealist--search_organizations"
+    },
+    {
+      "id": "t025",
+      "prompt": "What is the current air quality and AQI in Beijing?",
+      "expected_endpoint": "iqair--get_city_air_quality"
+    },
+    {
+      "id": "t026",
+      "prompt": "Show the live global ranking of cities by air quality from IQAir.",
+      "expected_endpoint": "iqair--get_live_city_ranking"
+    },
+    {
+      "id": "t027",
+      "prompt": "Show the most polluted and cleanest major cities worldwide from IQAir.",
+      "expected_endpoint": "iqair--get_world_air_quality"
+    },
+    {
+      "id": "t028",
+      "prompt": "Get the real-time stock quote for AAPL from Nasdaq.",
+      "expected_endpoint": "nasdaq--get_stock_quote"
+    },
+    {
+      "id": "t029",
+      "prompt": "Show the Nasdaq earnings calendar for a date.",
+      "expected_endpoint": "nasdaq--get_earnings_calendar"
+    },
+    {
+      "id": "t030",
+      "prompt": "Get dividend history and yield for a stock on Nasdaq.",
+      "expected_endpoint": "nasdaq--get_stock_dividend_history"
+    },
+    {
+      "id": "t031",
+      "prompt": "Show the option chain for a ticker from Nasdaq.",
+      "expected_endpoint": "nasdaq--get_stock_option_chain"
+    },
+    {
+      "id": "t032",
+      "prompt": "Get details for a market index such as the Nasdaq Composite.",
+      "expected_endpoint": "nasdaq--get_index_detail"
+    },
+    {
+      "id": "t033",
+      "prompt": "Search Nasdaq ticker symbols by company name.",
+      "expected_endpoint": "nasdaq--search_symbols"
+    },
+    {
+      "id": "t034",
+      "prompt": "List recent insider buys from SEC Form 4 filings.",
+      "expected_endpoint": "secform4--get_insider_buys"
+    },
+    {
+      "id": "t035",
+      "prompt": "Show insider trading for a company by SEC CIK.",
+      "expected_endpoint": "secform4--get_company_insider_trading"
+    },
+    {
+      "id": "t036",
+      "prompt": "Get a hedge fund's portfolio holdings by CIK from SEC 13F.",
+      "expected_endpoint": "secform4--get_hedge_fund_portfolio"
+    },
+    {
+      "id": "t037",
+      "prompt": "Search SEC Form 4 insider filings by ticker or company name.",
+      "expected_endpoint": "secform4--search"
+    },
+    {
+      "id": "t038",
+      "prompt": "Enrich a company profile from its domain name with The Companies API.",
+      "expected_endpoint": "the_companies_api--enrich_company_from_domain"
+    },
+    {
+      "id": "t039",
+      "prompt": "Search for companies by keyword with The Companies API.",
+      "expected_endpoint": "the_companies_api--search_companies"
+    },
+    {
+      "id": "t040",
+      "prompt": "Find common email patterns for a company.",
+      "expected_endpoint": "the_companies_api--find_company_email_patterns"
+    },
+    {
+      "id": "t041",
+      "prompt": "Get a 7-day weather forecast for a latitude and longitude from Weather Underground.",
+      "expected_endpoint": "weather_underground--get_forecast"
+    },
+    {
+      "id": "t042",
+      "prompt": "Get current weather conditions for a personal weather station.",
+      "expected_endpoint": "weather_underground--get_current_weather"
+    },
+    {
+      "id": "t043",
+      "prompt": "Search Weather Underground locations and weather stations by keyword.",
+      "expected_endpoint": "weather_underground--search"
+    },
+    {
+      "id": "t044",
+      "prompt": "Get hourly historical weather observations for an airport station.",
+      "expected_endpoint": "weather_underground--get_historical_airport"
+    },
+    {
+      "id": "t045",
+      "prompt": "Find nearby Weather Underground weather stations within a radius.",
+      "expected_endpoint": "weather_underground--search_nearby_stations"
+    },
+    {
+      "id": "t046",
+      "prompt": "Search Y Combinator companies by batch, industry and query.",
+      "expected_endpoint": "ycombinator--search_companies"
+    },
+    {
+      "id": "t047",
+      "prompt": "Search open tech jobs on Arbeitnow by keyword.",
+      "expected_endpoint": "arbeitnow--jobs"
+    },
+    {
+      "id": "t048",
+      "prompt": "Get the latest Binance spot price for BTCUSDT.",
+      "expected_endpoint": "binance--ticker-price"
+    },
+    {
+      "id": "t049",
+      "prompt": "What is the Coinbase spot price for ETH-USD?",
+      "expected_endpoint": "coinbase--spot-price"
+    },
+    {
+      "id": "t050",
+      "prompt": "Check whether the CoinGecko API is up.",
+      "expected_endpoint": "coingecko--ping"
+    },
+    {
+      "id": "t051",
+      "prompt": "Get Bitcoin and Ethereum prices in USD from CoinGecko.",
+      "expected_endpoint": "coingecko--simple-price"
+    },
+    {
+      "id": "t052",
+      "prompt": "Generate 5 random UUID v4 values.",
+      "expected_endpoint": "compute--uuid"
+    },
+    {
+      "id": "t053",
+      "prompt": "Search Crossref for scholarly papers on CRISPR.",
+      "expected_endpoint": "crossref--works-search"
+    },
+    {
+      "id": "t054",
+      "prompt": "Search Dailymotion for public videos about cooking.",
+      "expected_endpoint": "dailymotion--videos"
+    },
+    {
+      "id": "t055",
+      "prompt": "Get the latest dev.to articles tagged javascript.",
+      "expected_endpoint": "devto--articles"
+    },
+    {
+      "id": "t056",
+      "prompt": "Define the word serendipity with phonetics and examples.",
+      "expected_endpoint": "dictionaryapi--define"
+    },
+    {
+      "id": "t057",
+      "prompt": "Get the latest ECB foreign exchange rates for USD, EUR and GBP.",
+      "expected_endpoint": "frankfurter--latest"
+    },
+    {
+      "id": "t058",
+      "prompt": "Predict the likely gender for the name Andrea.",
+      "expected_endpoint": "genderize--predict"
+    },
+    {
+      "id": "t059",
+      "prompt": "Fetch metadata and stars for the rust-lang/rust GitHub repository.",
+      "expected_endpoint": "github--repo"
+    },
+    {
+      "id": "t060",
+      "prompt": "Search Hacker News stories about Rust programming.",
+      "expected_endpoint": "hackernews--search"
+    },
+    {
+      "id": "t061",
+      "prompt": "Get the current top story IDs from Hacker News.",
+      "expected_endpoint": "hackernews--topstories"
+    },
+    {
+      "id": "t062",
+      "prompt": "Echo my HTTP request headers, query params and origin IP for connectivity testing.",
+      "expected_endpoint": "httpbin--get"
+    },
+    {
+      "id": "t063",
+      "prompt": "Fetch https://example.com and return its main content as Markdown.",
+      "expected_endpoint": "jina--reader"
+    },
+    {
+      "id": "t064",
+      "prompt": "List communities on a Lemmy instance with subscriber counts.",
+      "expected_endpoint": "lemmy--communities"
+    },
+    {
+      "id": "t065",
+      "prompt": "Show recent Mastodon posts for the hashtag rustlang.",
+      "expected_endpoint": "mastodon--tag-timeline"
+    },
+    {
+      "id": "t066",
+      "prompt": "Predict the most likely countries of origin for the name Garcia.",
+      "expected_endpoint": "nationalize--predict"
+    },
+    {
+      "id": "t067",
+      "prompt": "Geocode the place name Eiffel Tower to latitude and longitude.",
+      "expected_endpoint": "nominatim--search"
+    },
+    {
+      "id": "t068",
+      "prompt": "Search OpenAlex scholarly works about climate change.",
+      "expected_endpoint": "openalex--works-search"
+    },
+    {
+      "id": "t069",
+      "prompt": "Search Open Library for books by title and author.",
+      "expected_endpoint": "openlibrary--search"
+    },
+    {
+      "id": "t070",
+      "prompt": "Get the current weather forecast for latitude 52.52 and longitude 13.41.",
+      "expected_endpoint": "openmeteo--forecast"
+    },
+    {
+      "id": "t071",
+      "prompt": "Find coordinates, timezone and population for Berlin using Open-Meteo geocoding.",
+      "expected_endpoint": "openmeteo--geocoding"
+    },
+    {
+      "id": "t072",
+      "prompt": "List every model available on OpenRouter with context window and pricing.",
+      "expected_endpoint": "openrouter-models--list"
+    },
+    {
+      "id": "t073",
+      "prompt": "Search openly licensed images of mountain landscapes.",
+      "expected_endpoint": "openverse--images"
+    },
+    {
+      "id": "t074",
+      "prompt": "Search Wikipedia for articles about the Roman Empire.",
+      "expected_endpoint": "wikipedia--search"
+    },
+    {
+      "id": "t075",
+      "prompt": "Get metadata and dimensions for a public YouTube video URL.",
+      "expected_endpoint": "youtube--video-metadata"
+    },
+    {
+      "id": "t076",
+      "prompt": "Validate an EU VAT number and return the registered business name.",
+      "expected_endpoint": "vies--vat-check"
+    },
+    {
+      "id": "t077",
+      "prompt": "Get current DeFiLlama prices for Ethereum and Bitcoin using comma-separated coin tokens.",
+      "expected_endpoint": "defillama--prices_current_coins"
+    },
+    {
+      "id": "t078",
+      "prompt": "List DefiLlama stablecoins with current prices and circulating supply.",
+      "expected_endpoint": "defillama--stablecoins"
+    },
+    {
+      "id": "t079",
+      "prompt": "List past DeFi hacks tracked by DefiLlama.",
+      "expected_endpoint": "defillama--hacks"
+    },
+    {
+      "id": "t080",
+      "prompt": "Get the total value locked for a specific DeFi protocol slug on DefiLlama.",
+      "expected_endpoint": "defillama--tvl_protocol"
+    },
+    {
+      "id": "t081",
+      "prompt": "Show DefiLlama chains data.",
+      "expected_endpoint": "defillama--v2_chains"
+    },
+    {
+      "id": "t082",
+      "prompt": "Show DefiLlama overview fees, excluding the total data chart breakdown.",
+      "expected_endpoint": "defillama--overview_fees"
+    },
+    {
+      "id": "t083",
+      "prompt": "List DefiLlama yield pools.",
+      "expected_endpoint": "defillama--pools"
+    },
+    {
+      "id": "t084",
+      "prompt": "Get historical chain TVL data from DefiLlama.",
+      "expected_endpoint": "defillama--v2_historicalchaintvl"
+    },
+    {
+      "id": "t085",
+      "prompt": "Get DefiLlama stablecoin prices.",
+      "expected_endpoint": "defillama--stablecoinprices"
+    },
+    {
+      "id": "t086",
+      "prompt": "Show Mobyrick store coverage and health figures (quarters, filers, crosswalk size).",
+      "expected_endpoint": "mobyrick--coverage"
+    },
+    {
+      "id": "t087",
+      "prompt": "List calls placed from or received on my AgentLine number.",
+      "expected_endpoint": "agentline--list_calls"
+    },
+    {
+      "id": "t088",
+      "prompt": "Get details for one AgentLine call by id.",
+      "expected_endpoint": "agentline--calls_id"
+    },
+    {
+      "id": "t089",
+      "prompt": "List my AgentMail email inboxes.",
+      "expected_endpoint": "agentmail--list_inboxes"
+    },
+    {
+      "id": "t090",
+      "prompt": "Search messages in my AgentMail inbox for an invoice.",
+      "expected_endpoint": "agentmail--search_messages"
+    },
+    {
+      "id": "t091",
+      "prompt": "Hand a deep web research task to Exa's research agent.",
+      "expected_endpoint": "exa--agent_runs"
+    },
+    {
+      "id": "t092",
+      "prompt": "Extract the cleaned full content of these web pages with Tavily.",
+      "expected_endpoint": "tavily--extract"
+    },
+    {
+      "id": "t093",
+      "prompt": "Provision a Firecrawl browser interact profile.",
+      "expected_endpoint": "firecrawl--browser_profiles_provision"
+    },
+    {
+      "id": "t094",
+      "prompt": "Fetch a Crunchbase investor profile by permalink.",
+      "expected_endpoint": "crunchbase--get_investor_profile"
+    },
+    {
+      "id": "t095",
+      "prompt": "Get a Zillow real estate agent's profile and sales stats.",
+      "expected_endpoint": "zillow--get_agent_profile"
+    },
+    {
+      "id": "t096",
+      "prompt": "Show the upcoming IPO calendar by week from StockAnalysis.",
+      "expected_endpoint": "stockanalysis--get_ipo_calendar"
+    },
+    {
+      "id": "t097",
+      "prompt": "List selectable ElevenLabs text-to-speech voices in my account.",
+      "expected_endpoint": "elevenlabs--voices"
+    },
+    {
+      "id": "t098",
+      "prompt": "Search B2B companies in Hunter's database.",
+      "expected_endpoint": "hunterio--discover"
+    },
+    {
+      "id": "t099",
+      "prompt": "Search Apollo's B2B people database for leads by job title and company.",
+      "expected_endpoint": "apollo--mixed_people_api_search"
+    },
+    {
+      "id": "t100",
+      "prompt": "Get the G2 product overview and reviews summary for a product slug.",
+      "expected_endpoint": "g2--get_product_overview"
+    }
+  ]
+}
