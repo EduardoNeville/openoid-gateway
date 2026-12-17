@@ -374,7 +374,7 @@ consider gzip, a compact export, or per-provider deltas.
   `[control] request_timeout` and the container memory limit. If not changed,
   record the decision and trigger (e.g. snapshot size/latency) in this file.
 
-### 10. P3 — Scheduled live smoke (optional)
+### 10. P3 — Scheduled live smoke (optional) — implemented
 
 CI is hermetic by design and makes no live calls. Add a manual/cron workflow
 that hits the deployed gateway and alerts on failure: `/health`, one hosted
@@ -386,6 +386,20 @@ endpoint, one native endpoint, one free connector endpoint, and `/mcp`
 - Acceptance: workflow is `workflow_dispatch`/scheduled (not blocking PR CI),
   uses only free endpoints and no secrets beyond optional public URL, emits a
   clear failure signal, and is documented. Marked optional.
+- **Decision (2026-12-16): implemented** — cheap and useful; it is the only
+  check against the deployed origin, and it uses free/keyless endpoints with no
+  secrets. `.github/workflows/live-smoke.yml` runs daily (06:17 UTC) and on
+  `workflow_dispatch`, with `contents: read` and no `push`/`pull_request`
+  trigger, so it stays out of PR CI. It runs on GitHub-hosted `ubuntu-latest`
+  (curl + python3 only) and calls `scripts/live-smoke.sh`: `/health`
+  (`ok`, `backends.down == 0`, `endpoints > 0`), hosted
+  `nasdaq--get_stock_quote` (`AAPL`), native `compute--uuid` (`{}`), connector
+  `defillama--hacks` (`{}`), MCP `initialize`, and a `discover` `weather`
+  `tools/call` (no claim). The target defaults to `https://gateway.openoid.dev`
+  and can be overridden with the `base_url` dispatch input or the
+  `LIVE_SMOKE_BASE_URL` repository variable. Failures print status/body, emit
+  `::error::` and fail the run; the failed run is the alert. Documented in
+  `README.md` ("Live smoke").
 
 ### 11. P3 — Auth lookup cache (optional) — DEFERRED
 

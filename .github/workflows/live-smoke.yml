@@ -1,0 +1,35 @@
+name: live-smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "Gateway base URL to smoke test"
+        required: false
+        default: "https://gateway.openoid.dev"
+        type: string
+  schedule:
+    # Daily, off the hour (UTC).
+    - cron: "17 6 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: Live smoke against the deployed gateway
+    # Runs on GitHub-hosted ubuntu-latest: it only needs curl + python3 and does
+    # not need the phalanx runner's local docker images or deploy-host access.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run live smoke
+        env:
+          LIVE_SMOKE_BASE_URL: ${{ inputs.base_url || vars.LIVE_SMOKE_BASE_URL || 'https://gateway.openoid.dev' }}
+        run: bash scripts/live-smoke.sh
