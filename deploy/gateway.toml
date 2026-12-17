@@ -51,3 +51,18 @@ catalog_refresh = "30s"
 [mcp]
 # Public Cloudflare/Traefik host plus the tailnet host; localhost is always allowed.
 public_hosts = ["gateway.openoid.dev", "phalanx.tail281a7a.ts.net"]
+
+[instrumentation]
+# Published crawler IP JSON (official endpoints verified 2026-12); each refresh
+# fails open to the previous prefixes or UA-only classification.
+crawler_ip_refresh = "6h"
+crawler_ip_lists = [
+  { name = "GPTBot", url = "https://openai.com/gptbot.json" },
+  { name = "OAI-SearchBot", url = "https://openai.com/searchbot.json" },
+  { name = "ChatGPT-User", url = "https://openai.com/chatgpt-user.json" },
+  { name = "ClaudeBot", url = "https://claude.com/crawling/bots.json" },
+  { name = "Claude-SearchBot", url = "https://claude.com/crawling/bots.json" },
+  { name = "Claude-User", url = "https://claude.com/crawling/bots.json" },
+  { name = "PerplexityBot", url = "https://www.perplexity.ai/perplexitybot.json" },
+  { name = "Perplexity-User", url = "https://www.perplexity.ai/perplexity-user.json" },
+]

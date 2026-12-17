@@ -17,6 +17,7 @@ pub struct Config {
     pub limits: LimitsConfig,
     pub mcp: McpConfig,
     pub control: ControlConfig,
+    pub instrumentation: InstrumentationConfig,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -170,6 +171,57 @@ impl Default for ControlConfig {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct CrawlerIpListConfig {
+    /// Canonical crawler bot name matched by the classifier (e.g. `GPTBot`).
+    pub name: String,
+    /// Published JSON list of CIDR prefixes for that bot.
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct InstrumentationConfig {
+    pub crawler_ip_lists: Vec<CrawlerIpListConfig>,
+    #[serde(deserialize_with = "deserialize_duration")]
+    pub crawler_ip_refresh: Duration,
+}
+
+impl Default for InstrumentationConfig {
+    fn default() -> Self {
+        Self {
+            crawler_ip_lists: default_crawler_ip_lists(),
+            crawler_ip_refresh: Duration::from_secs(6 * 3600),
+        }
+    }
+}
+
+fn default_crawler_ip_lists() -> Vec<CrawlerIpListConfig> {
+    let entries = [
+        ("GPTBot", "https://openai.com/gptbot.json"),
+        ("OAI-SearchBot", "https://openai.com/searchbot.json"),
+        ("ChatGPT-User", "https://openai.com/chatgpt-user.json"),
+        ("ClaudeBot", "https://claude.com/crawling/bots.json"),
+        ("Claude-SearchBot", "https://claude.com/crawling/bots.json"),
+        ("Claude-User", "https://claude.com/crawling/bots.json"),
+        (
+            "PerplexityBot",
+            "https://www.perplexity.ai/perplexitybot.json",
+        ),
+        (
+            "Perplexity-User",
+            "https://www.perplexity.ai/perplexity-user.json",
+        ),
+    ];
+    entries
+        .into_iter()
+        .map(|(name, url)| CrawlerIpListConfig {
+            name: name.to_string(),
+            url: url.to_string(),
+        })
+        .collect()
+}
+
 impl Config {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let text = std::fs::read_to_string(path)
@@ -302,6 +354,22 @@ impl Config {
         if self.control.catalog_refresh.is_zero() {
             bail!("control.catalog_refresh must be greater than zero");
         }
+        if self.instrumentation.crawler_ip_refresh.is_zero() {
+            bail!("instrumentation.crawler_ip_refresh must be greater than zero");
+        }
+        for entry in &self.instrumentation.crawler_ip_lists {
+            if entry.name.trim().is_empty() {
+                bail!("instrumentation.crawler_ip_lists entries must have a non-empty name");
+            }
+            let url = reqwest::Url::parse(&entry.url)
+                .with_context(|| format!("invalid crawler IP list URL {:?}", entry.url))?;
+            if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+                bail!(
+                    "instrumentation.crawler_ip_lists entries must be http(s) URLs, got {:?}",
+                    entry.url
+                );
+            }
+        }
         Ok(())
     }
 
@@ -395,6 +463,10 @@ public_hosts = ["gateway.openoid.dev"]
 url = "http://openoid:8890"
 request_timeout = "2s"
 catalog_refresh = "30s"
+
+[instrumentation]
+crawler_ip_lists = [{ name = "GPTBot", url = "https://openai.com/gptbot.json" }]
+crawler_ip_refresh = "1h"
 "#;
 
     #[test]
@@ -428,6 +500,16 @@ catalog_refresh = "30s"
         assert_eq!(cfg.control.url, "http://openoid:8890");
         assert_eq!(cfg.control.request_timeout, Duration::from_secs(2));
         assert_eq!(cfg.control.catalog_refresh, Duration::from_secs(30));
+        assert_eq!(cfg.instrumentation.crawler_ip_lists.len(), 1);
+        assert_eq!(cfg.instrumentation.crawler_ip_lists[0].name, "GPTBot");
+        assert_eq!(
+            cfg.instrumentation.crawler_ip_lists[0].url,
+            "https://openai.com/gptbot.json"
+        );
+        assert_eq!(
+            cfg.instrumentation.crawler_ip_refresh,
+            Duration::from_secs(3600)
+        );
         cfg.validate().unwrap();
     }
 
@@ -449,6 +531,11 @@ catalog_refresh = "30s"
         assert!(cfg.mcp.public_hosts.is_empty());
         assert_eq!(cfg.control.request_timeout, Duration::from_secs(2));
         assert_eq!(cfg.control.catalog_refresh, Duration::from_secs(30));
+        assert_eq!(cfg.instrumentation.crawler_ip_lists.len(), 8);
+        assert_eq!(
+            cfg.instrumentation.crawler_ip_refresh,
+            Duration::from_secs(6 * 3600)
+        );
         cfg.validate().unwrap();
     }
 
@@ -557,6 +644,25 @@ catalog_refresh = "30s"
         let mut cfg = Config::default();
         cfg.control.catalog_refresh = Duration::ZERO;
         assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.instrumentation.crawler_ip_refresh = Duration::ZERO;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.instrumentation.crawler_ip_lists[0].name = "  ".into();
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = Config::default();
+        cfg.instrumentation.crawler_ip_lists[0].url = "ftp://example.com/bots.json".into();
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn deploy_config_parses_and_validates() {
+        let cfg: Config = toml::from_str(include_str!("../../deploy/gateway.toml")).unwrap();
+        assert_eq!(cfg.instrumentation.crawler_ip_lists.len(), 8);
+        cfg.validate().unwrap();
     }
 
     #[test]

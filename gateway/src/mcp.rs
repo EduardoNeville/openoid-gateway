@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::errors::GatewayError;
+use crate::instrumentation;
 use crate::registry::{DiscoverQuery, Registry};
 use crate::rest;
 
@@ -288,6 +289,7 @@ impl ServerHandler for GatewayMcp {
                         limit: Some(limit.clamp(1, 50)),
                         ..Default::default()
                     },
+                    "mcp",
                 );
                 Ok(success_result(page).into())
             }
@@ -295,8 +297,14 @@ impl ServerHandler for GatewayMcp {
                 let endpoint = required_str(&args, "endpoint")?;
                 let reg = self.state.registry.load_full();
                 let result = match reg.resolve(endpoint) {
-                    Some(ep) => success_result(rest::inspect_body(&reg, ep)),
-                    None => error_result(GatewayError::endpoint_not_found(endpoint)),
+                    Some(ep) => {
+                        instrumentation::log_inspect("mcp", endpoint, true);
+                        success_result(rest::inspect_body(&reg, ep))
+                    }
+                    None => {
+                        instrumentation::log_inspect("mcp", endpoint, false);
+                        error_result(GatewayError::endpoint_not_found(endpoint))
+                    }
                 };
                 Ok(result.into())
             }
@@ -305,6 +313,14 @@ impl ServerHandler for GatewayMcp {
                 let endpoint = required_str(&args, "endpoint")?;
                 let reg = self.state.registry.load_full();
                 let Some(ep) = reg.resolve(endpoint) else {
+                    instrumentation::log_run(
+                        "mcp",
+                        endpoint,
+                        "",
+                        true,
+                        "error",
+                        "endpoint_not_found",
+                    );
                     return Ok(error_result(GatewayError::endpoint_not_found(endpoint)).into());
                 };
                 if ep.is_read_only() != want_read_only {
@@ -315,13 +331,19 @@ impl ServerHandler for GatewayMcp {
                     .get("idempotency_key")
                     .and_then(Value::as_str)
                     .map(str::to_string);
-                let result =
-                    match rest::execute_run(&self.state, ep, input, headers, idem_key.as_deref())
-                        .await
-                    {
-                        Ok(envelope) => success_result(envelope),
-                        Err(err) => error_result(err),
-                    };
+                let result = match rest::execute_run(
+                    &self.state,
+                    ep,
+                    input,
+                    headers,
+                    idem_key.as_deref(),
+                    "mcp",
+                )
+                .await
+                {
+                    Ok(envelope) => success_result(envelope),
+                    Err(err) => error_result(err),
+                };
                 Ok(result.into())
             }
             other => Err(ErrorData::invalid_params(

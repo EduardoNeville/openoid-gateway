@@ -15,6 +15,7 @@ use crate::AppState;
 use crate::connector::ConnectorCall;
 use crate::control::{ClaimOutcome, ClaimRequest, FinishRequest};
 use crate::errors::{GatewayError, json_response};
+use crate::instrumentation;
 use crate::limits::client_key;
 use crate::registry::{DiscoverQuery, Endpoint, Exec, Registry};
 use crate::validation;
@@ -155,16 +156,18 @@ pub(crate) fn inspect_body(reg: &Registry, ep: &Endpoint) -> Value {
     obj
 }
 
-pub(crate) fn discover_page(reg: &Registry, query: &DiscoverQuery) -> Value {
+pub(crate) fn discover_page(reg: &Registry, query: &DiscoverQuery, source: &str) -> Value {
     let page = reg.discover(query);
-    pub_items(page.total, page.offset, page.limit, &page.items, |item| {
+    let body = pub_items(page.total, page.offset, page.limit, &page.items, |item| {
         let ep = &reg.endpoints[item.index];
         let mut obj = card(ep);
         let map = obj.as_object_mut().expect("card is an object");
         map.insert("score".into(), json!(item.score));
         map.insert("matched".into(), json!(item.matched));
         obj
-    })
+    });
+    instrumentation::log_discover(source, query, &body);
+    body
 }
 
 fn pub_items(
@@ -200,6 +203,7 @@ pub async fn discover(
             limit: req.limit,
             offset: req.offset,
         },
+        "rest",
     );
     Ok(json_response(&page, StatusCode::OK))
 }
@@ -210,9 +214,9 @@ pub async fn inspect(
 ) -> Result<Response, GatewayError> {
     let req = parse_body(body)?;
     let reg = state.registry.load_full();
-    let endpoint = reg
-        .resolve(&req.endpoint)
-        .ok_or_else(|| GatewayError::endpoint_not_found(&req.endpoint))?;
+    let endpoint = reg.resolve(&req.endpoint);
+    instrumentation::log_inspect("rest", &req.endpoint, endpoint.is_some());
+    let endpoint = endpoint.ok_or_else(|| GatewayError::endpoint_not_found(&req.endpoint))?;
     Ok(json_response(&inspect_body(&reg, endpoint), StatusCode::OK))
 }
 
@@ -250,16 +254,37 @@ pub(crate) async fn execute_run(
     input: Value,
     headers: Option<&HeaderMap>,
     body_idem_key: Option<&str>,
+    source: &str,
 ) -> Result<Value, GatewayError> {
+    let log_run = |account: bool, outcome: &str, error_code: &str| {
+        instrumentation::log_run(
+            source,
+            &endpoint.id,
+            &endpoint.provider,
+            !account,
+            outcome,
+            error_code,
+        );
+    };
     let api_key = headers.and_then(extract_api_key);
     let account_id = match api_key {
-        Some(key) => match state.control.auth(&key).await? {
-            Some(account_id) => Some(account_id),
-            None => return Err(GatewayError::invalid_api_key()),
+        Some(key) => match state.control.auth(&key).await {
+            Ok(Some(account_id)) => Some(account_id),
+            Ok(None) => {
+                let err = GatewayError::invalid_api_key();
+                log_run(false, "error", &err.code);
+                return Err(err);
+            }
+            Err(err) => {
+                log_run(false, "error", &err.code);
+                return Err(err);
+            }
         },
         None => {
             if !endpoint.is_free() {
-                return Err(GatewayError::api_key_required());
+                let err = GatewayError::api_key_required();
+                log_run(false, "error", &err.code);
+                return Err(err);
             }
             None
         }
@@ -270,8 +295,10 @@ pub(crate) async fn execute_run(
     if let Some(account_id) = account_id.as_deref()
         && !state.account_limiter.check(account_id)
     {
+        log_run(true, "error", "rate_limited");
         return Err(GatewayError::rate_limited());
     }
+    let account = account_id.is_some();
 
     let header_idem = headers
         .and_then(|headers| headers.get("idempotency-key"))
@@ -279,18 +306,22 @@ pub(crate) async fn execute_run(
     let idem_key = non_empty_trimmed(header_idem)
         .or_else(|| non_empty_trimmed(body_idem_key))
         .map(str::to_string);
-    let idem_key = if account_id.is_some() { idem_key } else { None };
+    let idem_key = if account { idem_key } else { None };
 
-    let validated =
-        validation::validate_input(&endpoint.input_schema, &input).map_err(|issues| {
-            GatewayError::invalid_input(
+    let validated = match validation::validate_input(&endpoint.input_schema, &input) {
+        Ok(validated) => validated,
+        Err(issues) => {
+            let err = GatewayError::invalid_input(
                 "input does not match the endpoint schema",
                 Some(json!({ "issues": issues })),
-            )
-        })?;
+            );
+            log_run(account, "error", &err.code);
+            return Err(err);
+        }
+    };
 
     let started = Instant::now();
-    let claim = state
+    let claim = match state
         .control
         .claim(&ClaimRequest {
             account_id: account_id.clone(),
@@ -298,9 +329,19 @@ pub(crate) async fn execute_run(
             input: validated.clone(),
             idem_key,
         })
-        .await?;
+        .await
+    {
+        Ok(claim) => claim,
+        Err(err) => {
+            log_run(account, "error", &err.code);
+            return Err(err);
+        }
+    };
     let run_id = match claim {
-        ClaimOutcome::Replay(replay) => return Ok(replay),
+        ClaimOutcome::Replay(replay) => {
+            log_run(account, "replay", "");
+            return Ok(replay);
+        }
         ClaimOutcome::New { run_id } => run_id,
     };
 
@@ -345,6 +386,7 @@ pub(crate) async fn execute_run(
             if let Err(err) = state.control.finish(&finish).await {
                 tracing::warn!(error = %err.message, "control finish failed");
             }
+            log_run(account, "ok", "");
             Ok(envelope)
         }
         Err(err) => {
@@ -359,6 +401,7 @@ pub(crate) async fn execute_run(
             {
                 tracing::warn!(error = %finish_err.message, "control finish failed");
             }
+            log_run(account, "error", &err.code);
             Err(err)
         }
     }
@@ -409,9 +452,17 @@ pub async fn run_endpoint(
 ) -> Result<Response, GatewayError> {
     let req = parse_body(body)?;
     let reg = state.registry.load_full();
-    let endpoint = reg
-        .resolve(&req.endpoint)
-        .ok_or_else(|| GatewayError::endpoint_not_found(&req.endpoint))?;
+    let Some(endpoint) = reg.resolve(&req.endpoint) else {
+        instrumentation::log_run(
+            "rest",
+            &req.endpoint,
+            "",
+            true,
+            "error",
+            "endpoint_not_found",
+        );
+        return Err(GatewayError::endpoint_not_found(&req.endpoint));
+    };
     let input = req.input.unwrap_or_else(|| json!({}));
     let body = execute_run(
         &state,
@@ -419,6 +470,7 @@ pub async fn run_endpoint(
         input,
         Some(&headers),
         req.idempotency_key.as_deref(),
+        "rest",
     )
     .await?;
     Ok(json_response(&body, StatusCode::OK))

@@ -261,6 +261,59 @@ async fn removed_public_catalog_routes_return_404_not_found() {
 }
 
 #[tokio::test]
+async fn crawler_ua_and_ip_headers_do_not_break_rest_flow() {
+    let (_fake, _state, router) = setup(|_| {}).await;
+    let crawler_ua =
+        "Mozilla/5.0 (compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)";
+
+    let req = Request::builder()
+        .method("GET")
+        .uri("/SKILL.md")
+        .header("user-agent", crawler_ua)
+        .header("x-forwarded-for", "203.0.113.7")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, _) = send(&router, req).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/discover")
+        .header("content-type", "application/json")
+        .header("user-agent", crawler_ua)
+        .header("x-forwarded-for", "203.0.113.7")
+        .body(Body::from(r#"{"query":"stock quote","limit":2}"#))
+        .unwrap();
+    let (status, _, body) = send(&router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["count"], 2);
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/inspect")
+        .header("content-type", "application/json")
+        .header("user-agent", crawler_ua)
+        .body(Body::from(r#"{"endpoint":"nasdaq--get_stock_quote"}"#))
+        .unwrap();
+    let (status, _, body) = send(&router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["id"], "nasdaq--get_stock_quote");
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/run")
+        .header("content-type", "application/json")
+        .header("user-agent", crawler_ua)
+        .body(Body::from(
+            r#"{"endpoint":"nasdaq--get_stock_quote","input":{"symbol":"AAPL"}}"#,
+        ))
+        .unwrap();
+    let (status, _, body) = send(&router, req).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "ok");
+}
+
+#[tokio::test]
 async fn discover_route() {
     let (_fake, _state, router) = setup(|_| {}).await;
 
