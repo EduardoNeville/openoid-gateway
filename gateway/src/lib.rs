@@ -50,7 +50,7 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(config: Config, registry: Registry) -> anyhow::Result<Arc<Self>> {
-        let connector = Connector::new(config.upstream.request_timeout)?;
+        let connector = Connector::new(config.upstream.request_timeout, config.connector.clone())?;
         Self::new_with_connector(config, registry, connector)
     }
 

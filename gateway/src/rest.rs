@@ -322,11 +322,7 @@ pub(crate) async fn execute_run(
                         input: &validated,
                         credential: credential.as_deref(),
                     };
-                    state
-                        .connector
-                        .execute(&call)
-                        .await
-                        .map_err(GatewayError::from)
+                    state.connector.execute(&call).await
                 }
                 Err(err) => Err(err),
             }
