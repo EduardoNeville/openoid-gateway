@@ -86,6 +86,7 @@ async fn preflight_from_allowed_origin_returns_cors_headers() {
         "authorization",
         "x-api-key",
         "idempotency-key",
+        "mcp-protocol-version",
         "accept",
     ] {
         assert!(
@@ -99,6 +100,37 @@ async fn preflight_from_allowed_origin_returns_cors_headers() {
         header(&headers, header::ACCESS_CONTROL_MAX_AGE),
         Some("600")
     );
+}
+
+#[tokio::test]
+async fn mcp_preflight_allows_protocol_version_header() {
+    let app = router(&[SITE_ORIGIN]);
+    let req = Request::builder()
+        .method("OPTIONS")
+        .uri("/mcp")
+        .header(header::ORIGIN, SITE_ORIGIN)
+        .header("access-control-request-method", "POST")
+        .header(
+            "access-control-request-headers",
+            "content-type, mcp-protocol-version, accept",
+        )
+        .body(Body::empty())
+        .unwrap();
+    let (status, headers) = send(&app, req).await;
+    assert!(status.is_success(), "preflight returned {status}");
+    assert_eq!(
+        header(&headers, header::ACCESS_CONTROL_ALLOW_ORIGIN),
+        Some(SITE_ORIGIN)
+    );
+    let allowed = header(&headers, header::ACCESS_CONTROL_ALLOW_HEADERS).unwrap();
+    for name in ["content-type", "mcp-protocol-version", "accept"] {
+        assert!(
+            allowed
+                .split(',')
+                .any(|h| h.trim().eq_ignore_ascii_case(name)),
+            "allowed headers {allowed:?} missing {name}"
+        );
+    }
 }
 
 #[tokio::test]

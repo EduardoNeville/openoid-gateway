@@ -199,6 +199,7 @@ fn cors_layer(cors_origins: &[String]) -> CorsLayer {
             header::AUTHORIZATION,
             HeaderName::from_static("x-api-key"),
             HeaderName::from_static("idempotency-key"),
+            HeaderName::from_static("mcp-protocol-version"),
             header::ACCEPT,
         ])
         .max_age(Duration::from_secs(600))
