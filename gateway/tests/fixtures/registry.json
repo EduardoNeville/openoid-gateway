@@ -3106,7 +3106,7 @@
       "backend": "nasdaq",
       "repo_id": "nasdaq--get_index_detail",
       "name": "Get index detail",
-      "description": "Detailed quote data for a specific market index including price, net change, percentage change, volume, and daily high/low.",
+      "description": "Detailed quote data for a specific market index including price, net change, percentage change, daily high/low, previous close, and market status (index volume is null upstream).",
       "category": "equities",
       "tags": [
         "finance",
@@ -3158,7 +3158,7 @@
       "backend": "nasdaq",
       "repo_id": "nasdaq--get_market_indices",
       "name": "Get market indices",
-      "description": "Current values for the NASDAQ Composite index (COMP) including last price, net change, percentage change, volume, and daily high/low.",
+      "description": "Returns the full fixed list of Nasdaq indices including the NASDAQ Composite (COMP), with last price, net change, percentage change, daily high/low, and previous close; index volume is null where absent upstream.",
       "category": "equities",
       "tags": [
         "finance",
@@ -3205,7 +3205,7 @@
       "backend": "nasdaq",
       "repo_id": "nasdaq--get_market_movers",
       "name": "Get market movers",
-      "description": "Top market movers: most active by share volume, most advanced, most declined, most active by dollar volume, and Nasdaq 100 movers. Each section has a table of symbols with price and change data.",
+      "description": "Top market movers: most active by share volume, most advanced, and most declined. Each section has a table of symbols with price and change data. Dollar-volume and Nasdaq 100 mover sections are not available upstream.",
       "category": "equities",
       "tags": [
         "finance",
@@ -3423,7 +3423,7 @@
       "backend": "nasdaq",
       "repo_id": "nasdaq--get_stock_earnings",
       "name": "Get earnings results",
-      "description": "Earnings data for a stock: EPS history (previous and upcoming quarters with consensus vs actual) and upcoming earnings date with analyst forecast information.",
+      "description": "Earnings data for a stock: reported versus consensus EPS history by quarter. The next earnings date and analyst forecast count and range are not returned by the free endpoint.",
       "category": "equities",
       "tags": [
         "finance",
@@ -3889,7 +3889,7 @@
       "backend": "nasdaq",
       "repo_id": "nasdaq--get_stock_screener",
       "name": "Run stock screener",
-      "description": "Screen stocks by exchange and market capitalization. Returns paginated results with symbol, name, last sale, change, and market cap. Also returns available filter option values.",
+      "description": "Screen stocks by exchange and market capitalization. Returns paginated results with symbol, name, last sale, change, and market cap. Upstream's filter-options list is always null and is not returned.",
       "category": "equities",
       "tags": [
         "finance",
@@ -4075,7 +4075,7 @@
       "backend": "nasdaq",
       "repo_id": "nasdaq--search_symbols",
       "name": "Search ticker symbols",
-      "description": "Full-text search across stocks, ETFs, funds, and indices by symbol or company name. Returns scored results with metadata (exchange, asset type, market cap) and real-time market data (last sale, change, percent change). Results are relevance-ranked; the top_hit field surfaces the single best match.",
+      "description": "Full-text search across stocks, ETFs, funds, and indices by symbol or company name. Returns symbol metadata (name, asset class, exchange, category, sub-category, industry, region, and Nasdaq 100 flag) in upstream order; the free source provides no relevance score, top hit, last sale or change, or market cap.",
       "category": "equities",
       "tags": [
         "finance",
