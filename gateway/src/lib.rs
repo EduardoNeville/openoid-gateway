@@ -18,9 +18,10 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -205,10 +206,38 @@ fn cors_layer(cors_origins: &[String]) -> CorsLayer {
         .max_age(Duration::from_secs(600))
 }
 
+const MCP_PROTOCOL_VERSIONS: &[&str] = &["2025-03-26", "2025-06-18"];
+
+async fn validate_mcp_protocol_version(request: Request, next: middleware::Next) -> Response {
+    if let Some(value) = request.headers().get("mcp-protocol-version") {
+        match value.to_str() {
+            Ok(version) if MCP_PROTOCOL_VERSIONS.contains(&version) => {}
+            Ok(version) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    format!("Bad Request: Unsupported MCP-Protocol-Version: {version}"),
+                )
+                    .into_response();
+            }
+            Err(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "Bad Request: Invalid MCP-Protocol-Version header encoding",
+                )
+                    .into_response();
+            }
+        }
+    }
+    next.run(request).await
+}
+
 pub fn app(state: Arc<AppState>) -> Router {
     let max_body_bytes = state.config.limits.max_body_bytes;
     let request_timeout = state.config.upstream.request_timeout + Duration::from_secs(5);
     let cors = cors_layer(&state.config.server.cors_origins);
+    let mcp_routes = Router::new()
+        .route_service("/mcp", mcp::service(state.clone()))
+        .layer(middleware::from_fn(validate_mcp_protocol_version));
     Router::new()
         .route("/health", get(rest::health))
         .route("/v1/discover", post(rest::discover))
@@ -224,7 +253,7 @@ pub fn app(state: Arc<AppState>) -> Router {
             get(docs::agent_skills_index),
         )
         .route("/.well-known/api-catalog", get(docs::api_catalog))
-        .route_service("/mcp", mcp::service(state.clone()))
+        .merge(mcp_routes)
         .fallback(rest::not_found)
         .method_not_allowed_fallback(rest::method_not_allowed)
         .layer(middleware::from_fn_with_state(

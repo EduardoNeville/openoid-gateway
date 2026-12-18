@@ -294,37 +294,16 @@ remaining dependency.
   (keyword/alias +2 word-bounded matches) stays unchanged; a fixture test
   proves a connector/native query ranks as expected.
 
-### 6. P3 — Secret least-privilege split (gateway side) — repo-side ready; live host split pending owner
+### 6. P3 — Secret least-privilege split (gateway side) — DONE (host split applied 2026-12-18)
 
-**Status (2026-12-16):** Gateway repo-side is ready: README Secrets documents
-the two-file split and the owner checklist, and `deploy/docker-compose.yml`
-notes that the gateway only needs `OPENOID_INTERNAL_TOKEN` plus connector
-provider credentials from the shared file. The live host acceptance (`docker
-exec openoid-gateway-gateway-1 env` shows no `OPENOID_SECRET`; gateway still
-starts, `/health` and catalog refresh still work) requires the operator action
-in openoid lane item 3 (create `/home/eduardoneville/.config/openoid-secret/env`
-with the same value, add it as a second `env_file` on the `openoid` service
-only, remove `OPENOID_SECRET` from the shared env, recreate containers) and was
-not performed here because host env files and containers must not be modified
-by the gateway lane.
-
-`deploy/docker-compose.yml` attaches
-`/home/eduardoneville/.config/openoid-shared/env` to the gateway. That file
-currently contains both `OPENOID_INTERNAL_TOKEN` and `OPENOID_SECRET` (BYOK
-sealing key; Node-only responsibility). This is verified live; permissions are
-0640 `eduardoneville:docker`.
-
-- Files: `deploy/docker-compose.yml`, `README.md` (Secrets section), deploy
-  docs. Coordinate with `openoid` lane item 3 (Node moves `OPENOID_SECRET` to a
-  Node-only env file, e.g. `/home/eduardoneville/.config/openoid-secret/env`,
-  0640 `eduardoneville:docker`, and removes it from the shared env).
-- Once the split lands, the gateway's shared env must contain
-  `OPENOID_INTERNAL_TOKEN` only (plus any connector provider credential env
-  vars it legitimately needs, if ever added); update README to describe the
-  two-file split and which service reads which.
-- Acceptance: `docker exec openoid-gateway-gateway-1 env` shows no
-  `OPENOID_SECRET`; gateway still starts, `/v1/run` and catalog refresh work;
-  README Secrets section matches; never print secret values in logs/docs.
+**Status (2026-12-18):** Host split performed and verified live:
+`~/.config/openoid-shared/env` holds `OPENOID_INTERNAL_TOKEN` only, while the
+same `OPENOID_SECRET` lives in Node-only `~/.config/openoid-secret/env`
+(`0640 eduardoneville:docker`, dir `0750`). `openoid` and the gateway were
+recreated. `docker exec openoid-gateway-gateway-1 env` shows no
+`OPENOID_SECRET`; Node still has it; gateway `/health`, catalog refresh and
+`/v1/run` remain healthy. `deploy/docker-compose.yml` attaches only the shared
+file to the gateway and README Secrets describes the active split.
 
 ### 7. P3 — Image and build-cache retention on the deploy host
 
@@ -526,11 +505,14 @@ traffic grows, add a short-lived cache with explicit revocation semantics.
   `[limits]`, `[mcp]`, `[control]`). Validate with `--check` before deploying.
 - **Secrets**: shared env file
   `/home/eduardoneville/.config/openoid-shared/env` (0640
-  `eduardoneville:docker`) is attached via compose `env_file:`; it currently
-  holds `OPENOID_INTERNAL_TOKEN` and `OPENOID_SECRET` (item 6 splits the
-  latter). Provider credentials come from env vars named by catalog `auth.env`
-  or Node BYOK (`POST https://openoid.dev/v1/provider-keys`); connector output
-  redacts secrets. Never bake secrets into images or print env values.
+  `eduardoneville:docker`) is attached via compose `env_file:`; it holds
+  `OPENOID_INTERNAL_TOKEN` plus connector provider credentials only. The
+  Node-only `OPENOID_SECRET` lives in
+  `/home/eduardoneville/.config/openoid-secret/env` (item 6, host split applied
+  2026-12-18). Provider credentials come from env vars named by catalog
+  `auth.env` or Node BYOK (`POST https://openoid.dev/v1/provider-keys`);
+  connector output redacts secrets. Never bake secrets into images or print env
+  values.
 - **Tunnel / hostname**: public hostname `gateway.openoid.dev` is a Cloudflare
   dashboard-managed tunnel public hostname (`deepblue-tunnel`) → `http://traefik:80`;
   Traefik labels and `[mcp] public_hosts` are in the repo. Loopback
@@ -565,6 +547,6 @@ traffic grows, add a short-lived cache with explicit revocation semantics.
   remains; PR #22 (`ca31c0f`) stable catalog ETag; PR #24 (`577a575`) local
   build deploy. `openoid-native` (`12ccf75`) is the source of truth for the 49
   native handlers.
-- Known drift to fix when touching docs: `README.md` lists provider
-  credentials in the shared env description while the file currently holds
-  `OPENOID_INTERNAL_TOKEN` + `OPENOID_SECRET` (see item 6).
+- Docs drift resolved 2026-12-18: the shared env file holds only
+  `OPENOID_INTERNAL_TOKEN` plus connector credentials; README and Ops Secrets
+  match the active two-file split.

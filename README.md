@@ -37,11 +37,10 @@ The gateway talks to Node's token-gated `/internal/*` API with
 `x-openoid-internal: $OPENOID_INTERNAL_TOKEN`. The gateway attaches the shared
 env file `/home/eduardoneville/.config/openoid-shared/env` with `env_file:` in
 compose for that token and any connector provider credentials it needs. The
-BYOK sealing key `OPENOID_SECRET` is Node-only and belongs in a separate
-`/home/eduardoneville/.config/openoid-secret/env` file (two-file split; see
-[Secrets](#secrets)). Until the host split lands, the shared file still
-contains it, so the gateway container temporarily inherits it. Nothing secret
-is baked into either image.
+BYOK sealing key `OPENOID_SECRET` is Node-only and lives in a separate
+`/home/eduardoneville/.config/openoid-secret/env` file (two-file split applied
+on the host 2026-12-18; see [Secrets](#secrets)). The gateway container does
+not receive `OPENOID_SECRET`. Nothing secret is baked into either image.
 
 Merged catalog: ~4,388 endpoints from ~151 providers (~236 free) — 122 hosted
 free tools from 14 providers, 49 native endpoints, and ~4,217 connector rows
@@ -649,34 +648,22 @@ the Cloudflare dashboard, not by editing a local config:
 
 ## Secrets
 
-Target least-privilege split (two host files, never baked into images):
+Active least-privilege split (two host files, applied on the host 2026-12-18,
+never baked into images):
 
 | file | mode/owner | read by | contents |
 |---|---|---|---|
 | `/home/eduardoneville/.config/openoid-shared/env` | `0640 eduardoneville:docker` | Node and gateway (`env_file:`) | `OPENOID_INTERNAL_TOKEN`, plus connector provider credential vars the gateway legitimately needs (catalog `auth.env`, e.g. `ACME_API_KEY`); **no `OPENOID_SECRET`** |
 | `/home/eduardoneville/.config/openoid-secret/env` | `0640 eduardoneville:docker` (`0750` dir) | Node only | `OPENOID_SECRET` (BYOK AES-256-GCM sealing key; do not rotate — existing sealed provider keys must stay readable) |
 
-Current host state (owner action, tracked as openoid lane item 3 + ROADMAP item
-6): the shared file still holds `OPENOID_SECRET`, so the gateway container
-temporarily receives it. Repo-side work here only documents the split and adds
-the compose note. The operator/owner must do the host move (never print secret
-values; never commit env files):
-
-1. Create the Node-only file with the **same** `OPENOID_SECRET` value
-   (`install -d -m 0750 -o eduardoneville -g docker
-   /home/eduardoneville/.config/openoid-secret`, write the file with mode
-   `0640 eduardoneville:docker`) and add it as a second `env_file:` on the
-   `openoid` service only in the openoid repo compose.
-2. Remove the `OPENOID_SECRET` line from
-   `/home/eduardoneville/.config/openoid-shared/env` (keep
-   `OPENOID_INTERNAL_TOKEN` and gateway provider credentials).
-3. Recreate both containers (`docker compose -f deploy/docker-compose.yml up
-   -d --force-recreate --wait`) and verify without printing values:
-   `docker exec openoid-gateway-gateway-1 env | grep -c '^OPENOID_SECRET='`
-   must print `0`; `docker exec openoid env | grep -q '^OPENOID_SECRET='`
-   must succeed; `curl -fsS http://127.0.0.1:8892/health` must answer `ok`,
-   catalog refresh must still succeed, and `/v1/run` must still audit through
-   Node.
+The split is applied on the host (2026-12-18): `openoid-shared/env` holds
+`OPENOID_INTERNAL_TOKEN` plus connector provider credentials only, and the
+Node-only `openoid-secret/env` holds `OPENOID_SECRET`. The gateway container
+reads only the shared file, so `docker exec openoid-gateway-gateway-1 env |
+grep '^OPENOID_SECRET='` prints nothing while Node still has the value. For
+any future host migration keep the same `OPENOID_SECRET` value and follow
+openoid's `deploy/README.md` owner migration; never print secret values or
+commit env files.
 
 - `OPENOID_INTERNAL_TOKEN` (required for control-plane calls): read from the
   container env, which compose attaches from the shared file
