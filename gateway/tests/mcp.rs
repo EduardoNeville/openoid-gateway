@@ -776,10 +776,21 @@ async fn protocol_errors_notifications_ping_and_methods() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["error"]["code"], -32601);
 
-    // Unsupported MCP-Protocol-Version header -> 400.
+    // Unsupported MCP-Protocol-Version header -> 400, including versions known
+    // to the transport library but not negotiated by this server.
     let list = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/list"});
-    let response = raw_post(&url, None, Some("1999-01-01"), &list).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    for version in ["1999-01-01", "2024-11-05", "2025-11-25", "2026-07-28"] {
+        let response = raw_post(&url, None, Some(version), &list).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "version {version}"
+        );
+    }
+    for version in ["2025-03-26", "2025-06-18"] {
+        let response = raw_post(&url, None, Some(version), &list).await;
+        assert_eq!(response.status(), StatusCode::OK, "version {version}");
+    }
 
     // GET and DELETE are not offered: stateless POST only.
     let response = client()
